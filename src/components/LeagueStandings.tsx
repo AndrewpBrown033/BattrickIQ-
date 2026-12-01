@@ -96,6 +96,19 @@ export const LeagueStandings: React.FC<LeagueStandingsProps> = ({ setActiveTab, 
     return () => window.removeEventListener('storage', loadLocalData);
   }, []);
 
+  // A new season means a new draw and new leagues (promotion / relegation). Until this season's table is synced,
+  // show an empty table for the league the pavilion names, not an old (or example) league as if it were current.
+  // The example tables are only for the demo club.
+  const fallbackTable = (link: LeagueLinkInfo | undefined, exId: string, exName: string, type: 'First Class' | 'One Day' | 'BT20'): BattrickLeagueTable => {
+    let demo = false;
+    try { demo = localStorage.getItem('bt_is_demo') === 'true'; } catch { /* ignore */ }
+    if (demo) return getExampleLeagueTable(exId, exName, type);
+    return { leagueId: link?.leagueId || '', leagueName: link?.name || 'League not synced', leagueType: type, teams: [] };
+  };
+  const savedPavilionLinks = (): any => {
+    try { return JSON.parse(localStorage.getItem('bt_pavilion') || 'null') || {}; } catch { return {}; }
+  };
+
   const loadLocalData = () => {
     try {
       // 1. Pavilion / Office Data
@@ -129,19 +142,19 @@ export const LeagueStandings: React.FC<LeagueStandingsProps> = ({ setActiveTab, 
       if (fcSaved && (fcSaved.includes('101') || fcSaved.includes('132175') || fcSaved.includes('Steve'))) {
         localStorage.removeItem('bt_league_fc');
       }
-      setFirstClassTable(localStorage.getItem('bt_league_fc') ? JSON.parse(localStorage.getItem('bt_league_fc')!) : getExampleLeagueTable('2749', 'V.7', 'First Class'));
+      setFirstClassTable(localStorage.getItem('bt_league_fc') ? JSON.parse(localStorage.getItem('bt_league_fc')!) : fallbackTable(savedPavilionLinks().firstClassLeague, '2749', 'V.7', 'First Class'));
 
       const odSaved = localStorage.getItem('bt_league_od');
       if (odSaved && (odSaved.includes('101') || odSaved.includes('132175') || odSaved.includes('Steve'))) {
         localStorage.removeItem('bt_league_od');
       }
-      setOneDayTable(localStorage.getItem('bt_league_od') ? JSON.parse(localStorage.getItem('bt_league_od')!) : getExampleLeagueTable('212', 'IV.2', 'One Day'));
+      setOneDayTable(localStorage.getItem('bt_league_od') ? JSON.parse(localStorage.getItem('bt_league_od')!) : fallbackTable(savedPavilionLinks().oneDayLeague, '212', 'IV.2', 'One Day'));
 
       const t20Saved = localStorage.getItem('bt_league_t20');
       if (t20Saved && (t20Saved.includes('101') || t20Saved.includes('132175') || t20Saved.includes('Steve'))) {
         localStorage.removeItem('bt_league_t20');
       }
-      setBt20Table(localStorage.getItem('bt_league_t20') ? JSON.parse(localStorage.getItem('bt_league_t20')!) : getExampleLeagueTable('7532', 'IV.51', 'BT20'));
+      setBt20Table(localStorage.getItem('bt_league_t20') ? JSON.parse(localStorage.getItem('bt_league_t20')!) : fallbackTable(savedPavilionLinks().bt20League, '7532', 'IV.51', 'BT20'));
     } catch (e) {
       console.error('Error loading local league standings:', e);
     }
@@ -150,12 +163,12 @@ export const LeagueStandings: React.FC<LeagueStandingsProps> = ({ setActiveTab, 
   // Get active league table object
   const getActiveTable = (): BattrickLeagueTable => {
     if (activeLeagueType === 'First Class') {
-      return firstClassTable || getExampleLeagueTable('2749', 'V.7', 'First Class');
+      return firstClassTable || fallbackTable(pavilion?.firstClassLeague, '2749', 'V.7', 'First Class');
     }
     if (activeLeagueType === 'BT20') {
-      return bt20Table || getExampleLeagueTable('7532', 'IV.51', 'BT20');
+      return bt20Table || fallbackTable(pavilion?.bt20League, '7532', 'IV.51', 'BT20');
     }
-    return oneDayTable || getExampleLeagueTable('212', 'IV.2', 'One Day');
+    return oneDayTable || fallbackTable(pavilion?.oneDayLeague, '212', 'IV.2', 'One Day');
   };
 
   const getActiveLeagueLink = (): LeagueLinkInfo | undefined => {
@@ -240,17 +253,25 @@ export const LeagueStandings: React.FC<LeagueStandingsProps> = ({ setActiveTab, 
       }
       if (data.success && data.html) {
         const parsed = parseLeagueTable(data.html, activeLeagueType, targetId);
+        if (!parsed.teams.length) {
+          throw new Error('Battrick returned the league page but no teams could be read from it.');
+        }
         saveLeagueTable(parsed);
         setSyncStatus(`Updated ${parsed.leagueName} (${parsed.leagueType}) standings live from Battrick!`);
       } else {
         throw new Error(data.error || 'Battrick server returned empty league page.');
       }
     } catch (e: any) {
-      console.warn('Live sync failed, generating updated table:', e);
-      setSyncError(`${e.message || 'Live fetch requires active session in Sync Hub.'} Displaying verified table format.`);
-      // Update fallback timestamp
-      const fallback = getExampleLeagueTable(activeLeagueId, activeLink?.name || `Division ${activeLeagueId}`, activeLeagueType);
-      saveLeagueTable(fallback);
+      console.warn('Live league sync failed:', e);
+      // Keep whatever table is saved: a failed fetch must never overwrite real standings with made-up ones.
+      let demo = false;
+      try { demo = localStorage.getItem('bt_is_demo') === 'true'; } catch { /* ignore */ }
+      if (demo) {
+        saveLeagueTable(getExampleLeagueTable(activeLeagueId, activeLink?.name || `Division ${activeLeagueId}`, activeLeagueType));
+        setSyncError(`${e.message || 'Live fetch requires an active session in Sync Hub.'} Showing the demo table.`);
+      } else {
+        setSyncError(`${e.message || 'Live fetch requires an active session in Sync Hub.'} Your saved standings were not changed.`);
+      }
     } finally {
       setIsSyncing(false);
       setTimeout(() => setSyncStatus(null), 5000);
@@ -545,8 +566,13 @@ export const LeagueStandings: React.FC<LeagueStandingsProps> = ({ setActiveTab, 
               </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5 font-mono">
-              League ID: {activeTable.leagueId} • Updated: {activeTable.lastUpdated || 'Just now'}
+              League ID: {activeTable.leagueId || '—'} • Updated: {activeTable.lastUpdated || (activeTable.teams.length ? 'Just now' : 'not synced')}
             </p>
+            {activeTable.teams.length === 0 && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 mt-2">
+                No standings synced for this league yet. A new season means a new draw and new leagues, so sync your pavilion and then this league's table to load this season's.
+              </p>
+            )}
           </div>
 
           <div className="flex items-center gap-3 text-xs">

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { BattrickGame, DiaryEntry, FinancialProjection } from '../types';
 import { getBattrickDateForString, getCurrentBattrickDate, isGameInNext7Days, parseGameDateToTimestamp, getNext7DaysDateRange } from '../utils/history';
+import { getSeasonPositionNow, isInSeason } from '../utils/season';
 import { getStoredMatches, fetchAndStoreSingleMatch } from '../utils/matchArchive';
 import MatchArchiveViewer from './MatchArchiveViewer';
 import GameDetailView from './GameDetailView';
@@ -184,8 +185,14 @@ export default function FixturesDashboard({ setActiveTab, onSelectScoutTeam }: F
   // Season ledger totals, built directly from the synced diary (all income &
   // outgoing entries) rather than the single weekly finance snapshot - this
   // is the actual running total of money in vs money out.
+  // Only THIS season's entries: after a season change the diary still holds last season's income and costs, and
+  // adding them in would make the Season Ledger meaningless.
+  const seasonNow = getSeasonPositionNow();
+  const seasonDiary = useMemo(() => diary.filter((e) => isInSeason(e.date, seasonNow.startMs)), [diary, seasonNow.startMs]);
+  const olderEntries = diary.length - seasonDiary.length;
   const ledgerSummary = useMemo(() => {
-    if (diary.length === 0) return null;
+    if (seasonDiary.length === 0) return null;
+    const diary = seasonDiary;
 
     const totalIncome = diary.reduce((sum, e) => sum + (e.amount > 0 ? e.amount : 0), 0);
     const totalExpenses = diary.reduce((sum, e) => sum + (e.amount < 0 ? Math.abs(e.amount) : 0), 0);
@@ -212,7 +219,7 @@ export default function FixturesDashboard({ setActiveTab, onSelectScoutTeam }: F
       lastEntryDate: latest?.date,
       weeklyRunningTotals: withRunningTotal
     };
-  }, [diary]);
+  }, [seasonDiary]);
 
   const getResultBadge = (result?: string) => {
     if (!result || result === 'Upcoming') {
@@ -454,10 +461,11 @@ export default function FixturesDashboard({ setActiveTab, onSelectScoutTeam }: F
                     <Wallet className="w-4 h-4" />
                   </span>
                   <div>
-                    <h3 className="font-serif text-base font-bold text-slate-900">Season Ledger</h3>
+                    <h3 className="font-serif text-base font-bold text-slate-900">Season Ledger · Season {seasonNow.season}</h3>
                     <p className="text-[11px] text-slate-500">
                       Running total from {ledgerSummary.entryCount} synced diary {ledgerSummary.entryCount === 1 ? 'entry' : 'entries'}
                       {ledgerSummary.lastEntryDate ? ` · last entry ${ledgerSummary.lastEntryDate}` : ''}
+                      {olderEntries > 0 ? ` · ${olderEntries} earlier-season ${olderEntries === 1 ? 'entry' : 'entries'} not counted` : ''}
                     </p>
                   </div>
                 </div>

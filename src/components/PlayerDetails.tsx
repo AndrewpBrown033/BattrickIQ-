@@ -18,6 +18,8 @@ import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend
 } from 'recharts';
 import { generateRealisticHistory, getWeeklyChanges, getCurrentBattrickDate } from '../utils/history';
+import { getSeasonPositionNow } from '../utils/season';
+import { weeksAcrossSeasonEnd } from '../utils/trainingForecast';
 import { getPlayerStats } from '../utils/playerStats';
 import PlayerStatsDownloadButton from './PlayerStatsDownloadButton';
 import PlayerSkillProjectionChart from './PlayerSkillProjectionChart';
@@ -165,7 +167,8 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
     const lastEntry = player.history[player.history.length - 1];
     
     // Auto-increment week
-    let nextWeek = (lastEntry.week % 16) + 1;
+    const seasonLen = getSeasonPositionNow().weeks;
+    let nextWeek = (lastEntry.week % seasonLen) + 1;
     let nextSeason = lastEntry.season;
     if (nextWeek === 1) {
       nextSeason += 1;
@@ -235,7 +238,8 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
     if (!player.history || player.history.length === 0) return;
     const lastEntry = player.history[player.history.length - 1];
     
-    let nextWeek = (lastEntry.week % 16) + 1;
+    const seasonLen = getSeasonPositionNow().weeks;
+    let nextWeek = (lastEntry.week % seasonLen) + 1;
     let nextSeason = lastEntry.season;
     if (nextWeek === 1) {
       nextSeason += 1;
@@ -282,18 +286,18 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
   // Prediction panel (Skills tab) and the projected bars appended to the
   // Rating & Salary Growth chart (History tab), so the two stay consistent.
   const trainingForecast = (() => {
-    const today = getCurrentBattrickDate();
-    const lastHistory = player.history && player.history.length > 0
-      ? player.history[player.history.length - 1]
-      : today;
-    const currentSeason = lastHistory.season || today.season;
-    const currentWeek = lastHistory.week || today.week;
+    // The forecast starts from TODAY (the last history entry can be weeks old), with the real season length
+    // (about 14 weeks) and the age step at each season change.
+    const sp = getSeasonPositionNow();
+    const currentSeason = sp.season;
+    const currentWeek = sp.week;
+    const seasonLen = sp.weeks;
 
     function addWeeks(s: number, w: number, add: number): { season: number, week: number } {
       const roundedAdd = Math.round(add);
-      let totalWeeks = (s - 1) * 16 + (w - 1) + roundedAdd;
-      const newS = Math.floor(totalWeeks / 16) + 1;
-      const newW = (totalWeeks % 16) + 1;
+      let totalWeeks = (s - 1) * seasonLen + (w - 1) + roundedAdd;
+      const newS = Math.floor(totalWeeks / seasonLen) + 1;
+      const newW = (totalWeeks % seasonLen) + 1;
       return { season: newS, week: newW };
     }
 
@@ -324,6 +328,8 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
       targetSeason: number;
       targetWeek: number;
       nets: number;
+      /** His age when this level arrives (goes up at each season change). */
+      ageAtTarget: number;
     }[] = [];
 
     const activeNetsList = [
@@ -345,9 +351,16 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
       // bowling net of their own; estimateSecondarySkillWeeks returns Infinity when no qualifying net exists.
       const isTrainingActive = isSecondary ? true : count > 0 || (n.isSquad && count === 0);
       if (isTrainingActive && n.level < maxLevelForSkill) {
-        const weeks = isSecondary
-          ? estimateSecondarySkillWeeks(player.skills[n.key as 'batting' | 'bowling'], n.level, player.age, count, coachLevel, n.key as 'batting' | 'bowling', allNets)
-          : estimateWeeksToNextLevel(n.level, player.age, count, coachLevel, n.key, n.isSquad);
+        // A wait that runs past the season end is finished at the next age (a year older): slower for primary
+        // skills, faster for Concentration / Consistency.
+        const weeks = weeksAcrossSeasonEnd(
+          (age) => isSecondary
+            ? estimateSecondarySkillWeeks(player.skills[n.key as 'batting' | 'bowling'], n.level, age, count, coachLevel, n.key as 'batting' | 'bowling', allNets)
+            : estimateWeeksToNextLevel(n.level, age, count, coachLevel, n.key, n.isSquad),
+          player.age,
+          sp.weeksLeft,
+          sp.weeks
+        );
         if (weeks !== Infinity && weeks > 0) {
           const target = addWeeks(currentSeason, currentWeek, weeks);
           forecasts.push({
@@ -358,6 +371,7 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
             targetSeason: target.season,
             targetWeek: target.week,
             nets: count,
+            ageAtTarget: player.age + Math.max(0, target.season - currentSeason),
           });
         }
       }
@@ -1145,7 +1159,10 @@ export default function PlayerDetails({ playerId, onBack }: PlayerDetailsProps) 
                               </div>
                               <div className="flex justify-between items-center mt-1 border-t border-slate-50 pt-1 text-[10px] text-slate-400">
                                 <span>Expected Arrival:</span>
-                                <span className="font-bold text-blue-850 font-mono">Season {f.targetSeason} Wk {f.targetWeek}</span>
+                                <span className="font-bold text-blue-850 font-mono">
+                                  Season {f.targetSeason} Wk {f.targetWeek}
+                                  {f.ageAtTarget > player.age ? ` · age ${f.ageAtTarget}` : ''}
+                                </span>
                               </div>
                             </div>
                           ))}

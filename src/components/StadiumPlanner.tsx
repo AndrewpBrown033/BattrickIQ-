@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { getSeasonPositionNow } from '../utils/season';
 import { StadiumConfig, ClubFinances } from '../types';
 import { 
   Landmark, 
@@ -674,13 +675,18 @@ export default function StadiumPlanner({ setActiveTab }: StadiumPlannerProps = {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100 font-mono text-[11px] text-slate-700">
-                    {[
-                      { label: 'Today (Wk 0)', week: 0 },
-                      { label: 'Mid-Season (Wk 8)', week: 8 },
-                      { label: 'Season End (Wk 16)', week: 16 },
-                      { label: 'Next Season Mid (Wk 24)', week: 24 },
-                      { label: 'Two Seasons Out (Wk 32)', week: 32 },
-                    ].map((milestone, idx) => {
+                    {(() => {
+                      // Milestones follow the real season length (about 14 weeks), not a fixed 16.
+                      const L = getSeasonPositionNow().weeks;
+                      const half = Math.round(L / 2);
+                      return [
+                        { label: 'Today (Wk 0)', week: 0 },
+                        { label: `Mid-Season (Wk ${half})`, week: half },
+                        { label: `Season End (Wk ${L})`, week: L },
+                        { label: `Next Season Mid (Wk ${L + half})`, week: L + half },
+                        { label: `Two Seasons Out (Wk ${2 * L})`, week: 2 * L },
+                      ];
+                    })().map((milestone, idx) => {
                       const projMembers = members + Math.round(weeklyGrowthRate * milestone.week);
                       const projCap = Math.round(projMembers * factor);
                       

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { WageHorizon } from '../../utils/transferCosting';
 import { parseMaxPrice } from '../../utils/transferMaxPrice';
+import { seasonWageWeeks } from '../../utils/transferCosting';
 
 export type EstimatorAgeWageBarProps = {
   minAge: number;
@@ -98,6 +99,7 @@ export default function EstimatorAgeWageBar({
   maxPrice,
   onMaxPrice,
 }: EstimatorAgeWageBarProps) {
+  const seasonWeeks = seasonWageWeeks(); // about 14, from the season tracker
   return (
     <div className="rounded-lg border border-slate-200 bg-white p-2.5 space-y-2">
       <div className="text-[10px] font-bold uppercase tracking-wide text-slate-500">Age filter</div>
@@ -168,14 +170,14 @@ export default function EstimatorAgeWageBar({
         <button
           type="button"
           disabled={!factorFinance}
-          onClick={() => onWageWeeks(16)}
+          onClick={() => onWageWeeks(seasonWeeks)}
           className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border ${
-            wageWeeks === 16
+            wageWeeks === seasonWeeks
               ? 'bg-teal-50 border-teal-300 text-teal-900'
               : 'bg-white border-slate-200 text-slate-600'
           } disabled:opacity-40`}
         >
-          16 weeks (season)
+          {seasonWeeks} weeks (season)
         </button>
       </div>
       <p className="text-[10px] text-slate-500">

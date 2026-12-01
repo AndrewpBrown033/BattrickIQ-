@@ -8,6 +8,7 @@ import { computeCashflow, describeCashflow } from './clubCashflow';
 import { getOwnTeamId, getOwnTeamName } from './teamIdentity';
 import { BATTRICK_MECHANICS_PROMPT } from './battrickKnowledge';
 import { buildTrainingBriefing, TRAINING_MECHANICS_PROMPT } from './trainingAdvice';
+import { getSeasonPositionNow } from './season';
 import { estimateTeamRatings, buildRatingGaps } from './transferList';
 import { defaultRatings } from '../components/squad/squadHelpers';
 
@@ -106,6 +107,17 @@ export function buildManagerBriefing(): string {
     );
   }
 
+  // Season: where we are, so advice about the draw, leagues, ages and training is for the right season.
+  try {
+    const sp = getSeasonPositionNow();
+    parts.push(
+      `\n[SEASON] Season ${sp.season}, week ${sp.week} of ${sp.weeks} (about ${Math.max(0, Math.round(sp.weeksLeft))} weeks left). ` +
+        'Every player gets a year older when the season changes, and the draw and leagues are new each season (promotion / relegation), so do not quote last season\'s fixtures, league or standings as current.'
+    );
+  } catch {
+    /* the rest of the briefing still works */
+  }
+
   // Training: nets budget, who trains what and the weeks to each pop, free-net suggestion. Guarded so a
   // training problem can never take the rest of the briefing down with it.
   try {
@@ -117,7 +129,7 @@ export function buildManagerBriefing(): string {
     } catch {
       gaps = [];
     }
-    parts.push(buildTrainingBriefing(squad, finances, gaps));
+    parts.push(buildTrainingBriefing(squad, finances, gaps, getSeasonPositionNow()));
   } catch {
     parts.push('\n[TRAINING] Could not be worked out from the synced data.');
   }

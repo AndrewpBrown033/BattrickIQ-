@@ -1,3 +1,4 @@
+import { DEFAULT_SEASON_WEEKS, getSeasonPositionNow } from './season';
 /**
  * Transfer fee + forward wage cost helpers.
  * Battrick min contract is typically 6 weeks of wages on transfer.
@@ -9,15 +10,20 @@ export const DEFAULT_MIN_AGE = 17;
 export const DEFAULT_MAX_AGE = 28;
 /** Battrick-style minimum contract horizon after buying. */
 export const MIN_CONTRACT_WEEKS = 6;
-/** Optional season horizon for "can I carry this wage?" */
-export const SEASON_WAGE_WEEKS = 16;
+/**
+ * Season horizon for "can I carry this wage?". A Battrick season is about 14 weeks (not 16); the live value comes from
+ * the season tracker, this constant is only the default.
+ */
+export const SEASON_WAGE_WEEKS = DEFAULT_SEASON_WEEKS;
+export const seasonWageWeeks = (): number => getSeasonPositionNow().weeks;
 
 export type AgeFilter = {
   minAge?: number | null;
   maxAge?: number | null;
 };
 
-export type WageHorizon = 6 | 16;
+/** Weeks of wages to count: the 6-week minimum contract, or a whole season (about 14 weeks). */
+export type WageHorizon = number;
 
 export function passesAgeFilter(age: number | undefined, filter: AgeFilter): boolean {
   if (age == null || !Number.isFinite(age)) return true;

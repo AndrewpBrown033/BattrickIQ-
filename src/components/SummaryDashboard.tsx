@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { BattrickPlayer, ClubFinances, BattrickGame, StadiumConfig, PavilionInfo } from '../types';
+import { formatSeasonWeek, getSeasonPositionNow } from '../utils/season';
 import { getCurrentBattrickDate, getBattrickDateForString, isGameInNext7Days, parseGameDateToTimestamp, getNext7DaysDateRange } from '../utils/history';
 import AIAssistantTasks from './AIAssistantTasks';
 import { computeCashflow } from '../utils/clubCashflow';
@@ -503,19 +504,9 @@ Please analyze my club details and explain:
     setActiveTab('coach');
   };
 
-  const getSeasonWeekDisplay = () => {
-    const saved = localStorage.getItem('bt_season_week');
-    if (saved) return saved;
-    for (const p of squad) {
-      if (p.history && p.history.length > 0) {
-        const last = p.history[p.history.length - 1];
-        if (last.season && last.week) {
-          return `SEASON ${last.season} • WEEK ${last.week}`;
-        }
-      }
-    }
-    return 'SEASON 65 • WEEK 10';
-  };
+  // From the season tracker (14-week seasons, corrected from the finances page / players' ages), never a stale or
+  // hard-coded value.
+  const getSeasonWeekDisplay = () => formatSeasonWeek(getSeasonPositionNow());
 
   const clubDisplayName = teamName && teamName !== 'My Battrick IQ Club' 
     ? teamName 
@@ -775,14 +766,14 @@ Please analyze my club details and explain:
             <div>
               <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider block">First Class League</span>
               <strong className="text-sm font-bold text-slate-900 group-hover:text-amber-700 transition">
-                {pavilion?.firstClassLeague?.name || 'V.7'}
+                {pavilion?.firstClassLeague?.name || 'Not synced'}
               </strong>
               <span className="text-xs font-mono font-bold text-amber-700 ml-2">
-                ({pavilion?.firstClassLeague?.rankText || '#6'})
+                {pavilion?.firstClassLeague?.rankText ? `(${pavilion.firstClassLeague.rankText})` : ''}
               </span>
             </div>
             <span className="text-[10px] font-mono font-semibold text-slate-500 bg-white px-2 py-1 rounded border border-slate-200 group-hover:border-amber-300">
-              ID {pavilion?.firstClassLeague?.leagueId || '2749'}
+              ID {pavilion?.firstClassLeague?.leagueId || '—'}
             </span>
           </div>
 
@@ -794,14 +785,14 @@ Please analyze my club details and explain:
             <div>
               <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider block">One Day League</span>
               <strong className="text-sm font-bold text-slate-900 group-hover:text-emerald-700 transition">
-                {pavilion?.oneDayLeague?.name || 'IV.2'}
+                {pavilion?.oneDayLeague?.name || 'Not synced'}
               </strong>
               <span className="text-xs font-mono font-bold text-emerald-700 ml-2">
-                ({pavilion?.oneDayLeague?.rankText || '#2'})
+                {pavilion?.oneDayLeague?.rankText ? `(${pavilion.oneDayLeague.rankText})` : ''}
               </span>
             </div>
             <span className="text-[10px] font-mono font-semibold text-slate-500 bg-white px-2 py-1 rounded border border-slate-200 group-hover:border-emerald-300">
-              ID {pavilion?.oneDayLeague?.leagueId || '212'}
+              ID {pavilion?.oneDayLeague?.leagueId || '—'}
             </span>
           </div>
 
@@ -813,14 +804,14 @@ Please analyze my club details and explain:
             <div>
               <span className="text-[10px] font-mono font-bold text-slate-400 uppercase tracking-wider block">BT20 League</span>
               <strong className="text-sm font-bold text-slate-900 group-hover:text-cyan-700 transition">
-                {pavilion?.bt20League?.name || 'IV.51'}
+                {pavilion?.bt20League?.name || 'Not synced'}
               </strong>
               <span className="text-xs font-mono font-bold text-cyan-700 ml-2">
-                ({pavilion?.bt20League?.rankText || '#7'})
+                {pavilion?.bt20League?.rankText ? `(${pavilion.bt20League.rankText})` : ''}
               </span>
             </div>
             <span className="text-[10px] font-mono font-semibold text-slate-500 bg-white px-2 py-1 rounded border border-slate-200 group-hover:border-cyan-300">
-              ID {pavilion?.bt20League?.leagueId || '7532'}
+              ID {pavilion?.bt20League?.leagueId || '—'}
             </span>
           </div>
         </div>

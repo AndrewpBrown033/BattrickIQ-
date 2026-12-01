@@ -32,6 +32,8 @@ import {
   Dumbbell, ArrowLeftRight, Target, Clock, Users, RefreshCw, AlertTriangle } from 'lucide-react';
 import EstimatorAgeWageBar from './squad/EstimatorAgeWageBar';
 import { sanitizeSquad } from '../utils/sanitizeSquad';
+import { weeksAcrossSeasonEnd } from '../utils/trainingForecast';
+import { getSeasonPositionNow } from '../utils/season';
 import { filterListingsByMaxPrice, passesMaxPrice } from '../utils/transferMaxPrice';
 import { filterListingsByAge, passesAgeFilter, type WageHorizon } from '../utils/transferCosting';
 import {
@@ -264,7 +266,14 @@ export default function SquadDashboard({ setActiveTab, onSelectPlayer }: SquadDa
         const focus = entries.sort((a, b) => b.nets - a.nets)[0];
         if (!focus) return null;
         // Pass the skill so stamina (cap 11, 6/4/3 weeks) and fielding use their own rules, not the batting curve.
-        const weeks = estimateWeeksToNextLevel(focus.level, p.age || 25, focus.nets, 9, focus.key as any);
+        // ...and he turns a year older when the season changes, so a wait that runs past the season end is slower.
+        const sp = getSeasonPositionNow();
+        const weeks = weeksAcrossSeasonEnd(
+          (age) => estimateWeeksToNextLevel(focus.level, age, focus.nets, 9, focus.key as any),
+          p.age || 25,
+          sp.weeksLeft,
+          sp.weeks
+        );
         return { player: p, total, focus: { ...focus, label: focus.key }, weeks };
       })
       .filter(Boolean) as { player: BattrickPlayer; total: number; focus: any; weeks: number }[];
