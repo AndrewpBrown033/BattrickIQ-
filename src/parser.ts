@@ -1,4 +1,6 @@
 import { netMultiplier as skillNetMultiplier, staminaMultiplier } from './utils/trainingNets';
+import { normalizeTeamName, teamNameMatch, userSideOfFixture } from './utils/teamNameMatch';
+import { getOwnTeamId, getOwnTeamName, persistOwnTeamFromHtml, resolveOpponentIdFromSides } from './utils/teamIdentity';
 import { playerIdFromHref, isPlayerHref } from './utils/playerLink';
 import { parseSeasonNumber } from './utils/season';
 import { weeksToSecondaryPop } from './utils/secondarySkills';
@@ -717,6 +719,19 @@ export function detectPageType(content: string): 'squad' | 'nets' | 'finances' |
 }
 
 // Master parser that accepts raw HTML or text copy-pasted and updates the state
+const isRealClubNameStr = (s?: string | null): boolean => !!s && s !== 'My Club' && s !== 'My Battrick IQ Club' && s !== 'Your Club';
+
+/**
+ * The club name to report and save after a parse. The saved identity (set from the page title / own team number)
+ * wins: a name guessed from the page is only used while nothing is saved. Otherwise pasting an opponent's squad, or a
+ * fixture list with few rows, would rename the user's club.
+ */
+function clubNameToUse(guess?: string | null): string | undefined {
+  const saved = getOwnTeamName();
+  if (isRealClubNameStr(saved)) return saved;
+  return isRealClubNameStr(guess) ? (guess as string) : undefined;
+}
+
 export function parseBattrickPage(content: string, forcedType?: string): {
   type: 'squad' | 'nets' | 'finances' | 'club' | 'fixtures' | 'pavilion' | 'ground' | 'league' | 'diary' | 'match' | 'unknown';
   players?: BattrickPlayer[];
@@ -730,6 +745,14 @@ export function parseBattrickPage(content: string, forcedType?: string): {
   diary?: DiaryEntry[];
   count?: number;
 } {
+  // The page title's office.asp?teamID=… link is the one reliable statement of which club this is. Remember it first,
+  // so everything below (sides of a fixture, opponent numbers) is judged against the real club, not a guess.
+  try {
+    if (!/league|match/i.test(String(forcedType || ''))) persistOwnTeamFromHtml(content);
+  } catch {
+    /* storage unavailable */
+  }
+
   let type = (forcedType as any) || detectPageType(content);
   
   // Cleanly normalize forcedType or user-friendly descriptions to standard internal page keys
@@ -751,14 +774,17 @@ export function parseBattrickPage(content: string, forcedType?: string): {
     if (players.length === 0) {
       players = parseOpponentSquad(content);
     }
-    const teamName = extractTeamNameFromContent(content) || undefined;
-    if (teamName && teamName !== 'My Club' && teamName !== 'My Battrick IQ Club') {
+    const pageClub = extractTeamNameFromContent(content) || undefined;
+    const teamName = clubNameToUse(pageClub);
+    if (teamName) {
       try {
-        localStorage.setItem('bt_team_name', teamName);
+        if (getOwnTeamName() !== teamName) localStorage.setItem('bt_team_name', teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       } catch (e) {}
-      // A club link can never be a player (belt and braces on top of the stricter link rule).
-      players = players.filter((p) => p.name.trim().toLowerCase() !== teamName.trim().toLowerCase());
+    }
+    // A club link can never be a player (belt and braces on top of the stricter link rule).
+    for (const clubName of [teamName, pageClub]) {
+      if (clubName) players = players.filter((p) => p.name.trim().toLowerCase() !== clubName.trim().toLowerCase());
     }
     return { type, players, teamName, count: players.length };
   }
@@ -770,10 +796,10 @@ export function parseBattrickPage(content: string, forcedType?: string): {
   }
   if (type === 'fixtures') {
     const fixtures = parseFixtures(content);
-    const teamName = extractTeamNameFromContent(content, fixtures) || undefined;
-    if (teamName && teamName !== 'My Club' && teamName !== 'My Battrick IQ Club') {
+    const teamName = clubNameToUse(extractTeamNameFromContent(content, fixtures));
+    if (teamName) {
       try {
-        localStorage.setItem('bt_team_name', teamName);
+        if (getOwnTeamName() !== teamName) localStorage.setItem('bt_team_name', teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       } catch (e) {}
     }
@@ -782,10 +808,10 @@ export function parseBattrickPage(content: string, forcedType?: string): {
   if (type === 'match') {
     const match = parseBattrickFullMatch(content);
     const userTeamInfo = extractUserTeamFromMatch(match);
-    const teamName = userTeamInfo?.userTeam || undefined;
-    if (teamName && teamName !== 'My Club' && teamName !== 'My Battrick IQ Club') {
+    const teamName = clubNameToUse(userTeamInfo?.userTeam);
+    if (teamName) {
       try {
-        localStorage.setItem('bt_team_name', teamName);
+        if (getOwnTeamName() !== teamName) localStorage.setItem('bt_team_name', teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       } catch (e) {}
     }
@@ -1973,15 +1999,38 @@ export function getTradeAction(player: BattrickPlayer): { action: 'HOLD' | 'DEVE
 
 export function parseFixtures(content: string): BattrickGame[] {
   const games: BattrickGame[] = [];
-  let detectedUserTeam = extractTeamNameFromContent(content) || localStorage.getItem('bt_team_name') || '';
-  if (detectedUserTeam === 'My Club' || detectedUserTeam === 'My Battrick IQ Club') {
+  // Who is "us"? The saved club identity (set from the page title / a team link with our own id) wins. The text
+  // heuristics (page patterns, most frequent team) are only a last resort: on a short list such as a fresh draw they
+  // pick the wrong team, and the old code then saved that guess over the real club name.
+  const isRealClubName = (s: string) => !!s && s !== 'My Club' && s !== 'My Battrick IQ Club' && s !== 'Your Club';
+  const savedClubName = getOwnTeamName();
+  let detectedUserTeam = isRealClubName(savedClubName) ? savedClubName : extractTeamNameFromContent(content) || '';
+  if (!isRealClubName(detectedUserTeam)) {
     detectedUserTeam = '';
   }
+  let clubNameIsCertain = isRealClubName(savedClubName);
   
   // 1. Modern Battrick HTML List Parsing (<ul class="fixtures..."> or <li data-class="...">)
   try {
     const parser = new DOMParser();
     const doc = parser.parseFromString(content, 'text/html');
+
+    // A team link carrying OUR OWN team number is certain: its text is our club's name. This also repairs a saved
+    // name that an older guess had overwritten.
+    const ownIdNow = getOwnTeamId();
+    if (ownIdNow) {
+      for (const a of Array.from(doc.querySelectorAll('a[href*="teamID="], a[href*="teamid="]'))) {
+        const m = (a.getAttribute('href') || '').match(/teamid=(\d+)/i);
+        if (m && m[1] === ownIdNow) {
+          const t = cleanTeamNameCandidate(a.textContent || '');
+          if (isRealClubName(t) && t.length >= 2) {
+            detectedUserTeam = t;
+            clubNameIsCertain = true;
+            break;
+          }
+        }
+      }
+    }
 
     // First, scan for team names across the document to determine the user's primary team name
     const teamCounts: Record<string, number> = {};
@@ -2010,7 +2059,7 @@ export function parseFixtures(content: string): BattrickGame[] {
       }
     }
 
-    if (detectedUserTeam && detectedUserTeam !== 'My Club' && detectedUserTeam !== 'My Battrick IQ Club') {
+    if (isRealClubName(detectedUserTeam) && (clubNameIsCertain || !isRealClubName(getOwnTeamName()))) {
       try {
         localStorage.setItem('bt_team_name', detectedUserTeam);
         window.dispatchEvent(new Event('bt_team_name_updated'));
@@ -2205,20 +2254,24 @@ export function parseFixtures(content: string): BattrickGame[] {
           awayTeamId = extractedLinks[1].id;
         } else if (extractedLinks.length === 1) {
           const single = extractedLinks[0];
-          const singleClean = cleanTeamNameCandidate(single.text).toLowerCase();
-          if (homeTeam && singleClean && (homeTeam.toLowerCase().includes(singleClean) || singleClean.includes(homeTeam.toLowerCase()))) {
-            homeTeamId = single.id;
-          } else if (awayTeam && singleClean && (awayTeam.toLowerCase().includes(singleClean) || singleClean.includes(awayTeam.toLowerCase()))) {
-            awayTeamId = single.id;
-          } else if (detectedUserTeam && singleClean.includes(detectedUserTeam.toLowerCase())) {
-            // It's the user's team link
-            if (homeTeam.toLowerCase().includes(detectedUserTeam.toLowerCase())) homeTeamId = single.id;
-            else awayTeamId = single.id;
+          // Which side is this one link for? Exact names first; a unique loose match next; otherwise leave it
+          // unassigned (a guessed number is worse than none).
+          const mHome = teamNameMatch(homeTeam, single.text);
+          const mAway = teamNameMatch(awayTeam, single.text);
+          if (mHome === 'exact' && mAway !== 'exact') homeTeamId = single.id;
+          else if (mAway === 'exact' && mHome !== 'exact') awayTeamId = single.id;
+          else if (mHome === 'loose' && !mAway) homeTeamId = single.id;
+          else if (mAway === 'loose' && !mHome) awayTeamId = single.id;
+          else if (single.id && single.id === getOwnTeamId()) {
+            // It is the user's own link: the side is the one that is the user's club
+            const side = userSideOfFixture({ homeTeam, awayTeam, userName: detectedUserTeam });
+            if (side === 'home') homeTeamId = single.id;
+            else if (side === 'away') awayTeamId = single.id;
           } else {
-            // It's the opponent's team link
-            opponentTeamId = single.id;
-            if (homeTeam.toLowerCase().includes(detectedUserTeam?.toLowerCase() || '')) awayTeamId = single.id;
-            else homeTeamId = single.id;
+            // Not one of the two names: it can only be the opponent's link, on the side that is NOT the user's club
+            const side = userSideOfFixture({ homeTeam, awayTeam, userName: detectedUserTeam, ownTeamId: getOwnTeamId() });
+            if (side === 'home') { awayTeamId = single.id; opponentTeamId = single.id; }
+            else if (side === 'away') { homeTeamId = single.id; opponentTeamId = single.id; }
           }
         }
 
@@ -2226,7 +2279,9 @@ export function parseFixtures(content: string): BattrickGame[] {
         if (!homeTeamId && homeTeam) homeTeamId = getKnownTeamIdByName(homeTeam) || '';
         if (!awayTeamId && awayTeam) awayTeamId = getKnownTeamIdByName(awayTeam) || '';
         if (!opponentTeamId) {
-          opponentTeamId = awayTeamId || homeTeamId || '';
+          // The opponent is the side that is NOT the user's club (so an away game does not get our own number).
+          const mySide = userSideOfFixture({ homeTeam, awayTeam, homeTeamId, awayTeamId, userName: detectedUserTeam, ownTeamId: getOwnTeamId() });
+          opponentTeamId = mySide === 'home' ? awayTeamId : mySide === 'away' ? homeTeamId : '';
         }
 
         // Parse result
@@ -2468,7 +2523,7 @@ export function parseFixtures(content: string): BattrickGame[] {
       }
     }
 
-    if (detectedUserTeam && detectedUserTeam !== 'My Club' && detectedUserTeam !== 'My Battrick IQ Club') {
+    if (isRealClubName(detectedUserTeam) && (clubNameIsCertain || !isRealClubName(getOwnTeamName()))) {
       try {
         localStorage.setItem('bt_team_name', detectedUserTeam);
         window.dispatchEvent(new Event('bt_team_name_updated'));
@@ -2477,21 +2532,21 @@ export function parseFixtures(content: string): BattrickGame[] {
 
     // Re-orient venue and opponent for each game relative to user's club
     const uName = (detectedUserTeam || localStorage.getItem('bt_team_name') || '').trim().toLowerCase();
-    const userClubId = (typeof localStorage !== 'undefined' ? localStorage.getItem('bt_team_id') : '') || '5250';
+    // The user's own team number comes from their page title link (bt_team_id). No made-up default: the old
+    // hard-coded '5250' was one particular club's number and was shown as everybody's own team.
+    const userClubId = getOwnTeamId() || (typeof localStorage !== 'undefined' && localStorage.getItem('bt_is_demo') === 'true' ? '5250' : '');
 
     games.forEach(g => {
       const hName = (g.homeTeam || '').trim();
       const aName = (g.awayTeam || '').trim();
-      const hLower = hName.toLowerCase();
-      const aLower = aName.toLowerCase();
-
       // Ensure homeTeamId and awayTeamId are resolved
       if (!g.homeTeamId && hName) g.homeTeamId = getKnownTeamIdByName(hName) || undefined;
       if (!g.awayTeamId && aName) g.awayTeamId = getKnownTeamIdByName(aName) || undefined;
 
-      if (uName && uName !== 'my club' && uName !== 'my battrick iq club') {
-        const isHomeUser = hLower === uName || (hLower.length > 3 && hLower.includes(uName)) || (uName.length > 3 && uName.includes(hLower));
-        const isAwayUser = aLower === uName || (aLower.length > 3 && aLower.includes(uName)) || (uName.length > 3 && uName.includes(aLower));
+      if ((uName && uName !== 'my club' && uName !== 'my battrick iq club') || userClubId) {
+        const side = userSideOfFixture({ homeTeam: hName, awayTeam: aName, homeTeamId: g.homeTeamId, awayTeamId: g.awayTeamId, userName: uName, ownTeamId: userClubId });
+        const isHomeUser = side === 'home';
+        const isAwayUser = side === 'away';
 
         if (isHomeUser && !isAwayUser) {
           g.venue = 'Home';
@@ -3329,101 +3384,94 @@ const safeLooseMatch = (a: string, b: string): boolean => {
   return a.includes(b) || b.includes(a);
 };
 
+/**
+ * Team NUMBER (id) for a team NAME, from what the app has already seen.
+ *
+ * A wrong number is worse than none (it opens the wrong club / scout page), so this only answers when it is sure:
+ *  - the user's own club is matched on its exact name only;
+ *  - an exact name match must point to ONE id (names are not unique, so two ids = unknown);
+ *  - a loose match (see utils/teamNameMatch) is used only when it is the single candidate;
+ *  - the user's own number is never returned for any other name;
+ *  - the built-in opponent registry belongs to the demo club and is only consulted in demo mode.
+ */
 export function getKnownTeamIdByName(teamName: string): string | null {
   if (!teamName) return null;
-  const clean = teamName.replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
+  const clean = normalizeTeamName(teamName);
   if (!clean || clean === 'unknown' || clean === 'my club' || clean === 'my battrick iq club') return null;
 
-  // 1. Check dynamic local storage caches
+  const exact = new Set<string>();
+  const loose = new Set<string>();
+  const add = (candidateName: unknown, id: unknown) => {
+    if (typeof candidateName !== 'string' || !candidateName) return;
+    const idStr = String(id ?? '').trim();
+    if (!idStr) return;
+    const m = teamNameMatch(candidateName, teamName);
+    if (m === 'exact') exact.add(idStr);
+    else if (m === 'loose') loose.add(idStr);
+  };
+
+  let ownId = '';
+  let demo = false;
   if (typeof localStorage !== 'undefined') {
     try {
-      // Check user's own team name
-      const myTeamName = (localStorage.getItem('bt_team_name') || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-      const myTeamId = localStorage.getItem('bt_team_id');
-      if (myTeamId && myTeamName && safeLooseMatch(myTeamName, clean)) {
-        return String(myTeamId).trim();
-      }
+      const ownName = localStorage.getItem('bt_team_name') || '';
+      ownId = (localStorage.getItem('bt_team_id') || '').trim();
+      demo = localStorage.getItem('bt_is_demo') === 'true';
 
-      // Check active league table
-      const savedLeague = localStorage.getItem('bt_league');
-      if (savedLeague) {
-        const parsed = JSON.parse(savedLeague);
-        if (Array.isArray(parsed?.teams)) {
-          const match = parsed.teams.find((t: any) => {
-            if (!t?.teamName || !t?.teamId) return false;
-            const tClean = t.teamName.replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            return safeLooseMatch(tClean, clean);
-          });
-          if (match?.teamId) return String(match.teamId).trim();
+      // The user's own club: exact name only (an opponent called "<my club> 2" must not get my number).
+      if (ownId && ownName && teamNameMatch(ownName, teamName) === 'exact') return ownId;
+
+      const readJson = (key: string): any => {
+        try {
+          const raw = localStorage.getItem(key);
+          return raw ? JSON.parse(raw) : null;
+        } catch {
+          return null;
+        }
+      };
+      const fromTable = (table: any) => {
+        if (Array.isArray(table?.teams)) for (const t of table.teams) add(t?.teamName, t?.teamId);
+      };
+
+      fromTable(readJson('bt_league'));
+      for (const key of ['bt_saved_leagues', 'bt_leagues']) {
+        const leagues = readJson(key);
+        if (Array.isArray(leagues)) leagues.forEach(fromTable);
+      }
+      for (const key of ['bt_league_fc', 'bt_league_od', 'bt_league_t20']) fromTable(readJson(key));
+
+      const fixtures = readJson('bt_fixtures');
+      if (Array.isArray(fixtures)) {
+        for (const f of fixtures) {
+          add(f?.homeTeam, f?.homeTeamId);
+          add(f?.awayTeam, f?.awayTeamId);
+          add(f?.opponent, f?.opponentTeamId);
         }
       }
 
-      // Check all saved leagues
-      const savedLeagues = localStorage.getItem('bt_saved_leagues') || localStorage.getItem('bt_leagues');
-      if (savedLeagues) {
-        const parsedLeagues = JSON.parse(savedLeagues);
-        if (Array.isArray(parsedLeagues)) {
-          for (const l of parsedLeagues) {
-            if (Array.isArray(l?.teams)) {
-              const match = l.teams.find((t: any) => {
-                if (!t?.teamName || !t?.teamId) return false;
-                const tClean = t.teamName.replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-                return safeLooseMatch(tClean, clean);
-              });
-              if (match?.teamId) return String(match.teamId).trim();
-            }
-          }
+      const matches = readJson('bt_matches') || readJson('bt_played_matches_store');
+      if (matches && typeof matches === 'object') {
+        for (const m of Object.values(matches) as any[]) {
+          add(m?.homeTeam, m?.homeTeamId);
+          add(m?.awayTeam, m?.awayTeamId);
         }
       }
-
-      // Check saved fixtures
-      const savedFixtures = localStorage.getItem('bt_fixtures');
-      if (savedFixtures) {
-        const parsedFix = JSON.parse(savedFixtures);
-        if (Array.isArray(parsedFix)) {
-          for (const f of parsedFix) {
-            const hClean = (f.homeTeam || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            const aClean = (f.awayTeam || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            const oClean = (f.opponent || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            if (safeLooseMatch(hClean, clean) && f.homeTeamId) {
-              return String(f.homeTeamId).trim();
-            }
-            if (safeLooseMatch(aClean, clean) && f.awayTeamId) {
-              return String(f.awayTeamId).trim();
-            }
-            if (safeLooseMatch(oClean, clean) && f.opponentTeamId) {
-              return String(f.opponentTeamId).trim();
-            }
-          }
-        }
-      }
-
-      // Check saved match archives
-      const savedMatches = localStorage.getItem('bt_matches') || localStorage.getItem('bt_played_matches_store');
-      if (savedMatches) {
-        const parsedMatches = JSON.parse(savedMatches);
-        if (typeof parsedMatches === 'object' && parsedMatches !== null) {
-          for (const m of Object.values(parsedMatches) as any[]) {
-            const hClean = (m.homeTeam || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            const aClean = (m.awayTeam || '').replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-            if (safeLooseMatch(hClean, clean) && m.homeTeamId) {
-              return String(m.homeTeamId).trim();
-            }
-            if (safeLooseMatch(aClean, clean) && m.awayTeamId) {
-              return String(m.awayTeamId).trim();
-            }
-          }
-        }
-      }
-    } catch {}
+    } catch {
+      /* use whatever was gathered */
+    }
   }
 
-  // 2. Check static known opponent registry
-  const match = KNOWN_OPPONENT_CLUBS.find(c => {
-    const cClean = c.teamName.replace(/\s*\(.*?\)/g, '').trim().toLowerCase();
-    return safeLooseMatch(cClean, clean);
-  });
-  return match ? match.teamId : null;
+  if (demo) for (const c of KNOWN_OPPONENT_CLUBS) add(c.teamName, c.teamId);
+
+  // never hand out the user's own number for another team's name
+  if (ownId) {
+    exact.delete(ownId);
+    loose.delete(ownId);
+  }
+  if (exact.size === 1) return [...exact][0];
+  if (exact.size > 1) return null; // the same name belongs to different teams: do not guess
+  if (loose.size === 1) return [...loose][0];
+  return null;
 }
 
 export function getAllKnownOpponentTeams(): KnownOpponentClub[] {

@@ -39,6 +39,8 @@
     "test:season": "tsx scripts/test-season.ts",
     "test:rollover": "tsx scripts/test-season-rollover.ts",
     "test:seasonhistory": "tsx scripts/test-season-history.ts",
+    "test:teamnames": "tsx scripts/test-team-names.ts",
+    "test:fixtureids": "tsx scripts/test-fixture-team-ids.ts",
     "test:trainingforecast": "tsx scripts/test-training-forecast.ts",
     "test:maxprice": "tsx scripts/test-max-price.ts"
   },

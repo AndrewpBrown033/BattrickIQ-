@@ -64,25 +64,33 @@ export function persistOwnTeamFromHtml(html: string, opts?: { teamName?: string 
   const id = extractOwnTeamIdFromHtml(html);
   const nameFromHtml = extractOwnTeamNameFromHtml(html);
   const name = (opts?.teamName || nameFromHtml || '').trim();
+  const realName = !!name && name !== 'My Club' && name !== 'My Battrick IQ Club' && name !== 'Your Club';
 
   try {
+    const prevId = (localStorage.getItem(OWN_TEAM_ID_KEY) || '').trim();
+    const prevName = (localStorage.getItem(OWN_TEAM_NAME_KEY) || '').trim();
+    const sameName = !!prevName && normalize(prevName) === normalize(name);
+
+    // The page title names the club whose page this is. It corrects our saved identity when it is the SAME club
+    // (same id, or same name with a wrong id), but a page that belongs to a different club (an opponent's page
+    // pasted by mistake) must never replace the user's identity.
+    let adoptId = false;
     if (id) {
-      const prev = (localStorage.getItem(OWN_TEAM_ID_KEY) || '').trim();
-      if (prev !== id) {
-        localStorage.setItem(OWN_TEAM_ID_KEY, id);
-        try {
-          window.dispatchEvent(new CustomEvent('bt_team_id_updated', { detail: { teamId: id } }));
-        } catch {
-          window.dispatchEvent(new Event('bt_team_id_updated'));
-        }
+      if (!prevId) adoptId = true;
+      else if (prevId === id) adoptId = true;
+      else if (sameName) adoptId = true;
+    }
+    const adoptName = realName && (adoptId || (!id && !prevName));
+
+    if (adoptId && id && prevId !== id) {
+      localStorage.setItem(OWN_TEAM_ID_KEY, id);
+      try {
+        window.dispatchEvent(new CustomEvent('bt_team_id_updated', { detail: { teamId: id } }));
+      } catch {
+        window.dispatchEvent(new Event('bt_team_id_updated'));
       }
     }
-    if (
-      name &&
-      name !== 'My Club' &&
-      name !== 'My Battrick IQ Club' &&
-      name !== 'Your Club'
-    ) {
+    if (adoptName && prevName !== name) {
       localStorage.setItem(OWN_TEAM_NAME_KEY, name);
       try {
         window.dispatchEvent(new Event('bt_team_name_updated'));
@@ -91,8 +99,10 @@ export function persistOwnTeamFromHtml(html: string, opts?: { teamName?: string 
   } catch {
     // SSR / private mode
   }
-  return id || getOwnTeamId();
+  return getOwnTeamId() || id || '';
 }
+
+const normalize = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 
 /** True if this id is our own club (when known). */
 export function isOwnTeamId(teamId: string | undefined | null): boolean {
