@@ -1,5 +1,6 @@
 import { netMultiplier as skillNetMultiplier, staminaMultiplier } from './utils/trainingNets';
 import { playerIdFromHref, isPlayerHref } from './utils/playerLink';
+import { parseSeasonNumber } from './utils/season';
 import { weeksToSecondaryPop } from './utils/secondarySkills';
 import { parseFinanceTransactions, deriveInterestModel } from './utils/financeHistory';
 import { gradePlayerSelection } from './utils/playerGrade';
@@ -1502,6 +1503,9 @@ function parseFinancesAndClub(content: string, type: 'finances' | 'club'): Parti
           const seasonMatch = (seasonLi.textContent || '').match(/showing transactions from\s*(.+)/i);
           if (seasonMatch) finances.seasonLabel = seasonMatch[1].trim();
         }
+        // If the page names the season ("Season 70"), keep the number: the season tracker uses it to notice a new season.
+        const seasonNo = parseSeasonNumber(finances.seasonLabel) ?? parseSeasonNumber(summaryList.textContent);
+        if (seasonNo !== undefined) finances.seasonNumber = seasonNo;
         summaryList.querySelectorAll('li').forEach(li => {
           const label = li.querySelector('.fieldcol')?.textContent?.trim() || '';
           const valueEl = Array.from(li.querySelectorAll('span')).find(s => !s.classList.contains('fieldcol'));
@@ -3031,9 +3035,10 @@ export function parsePavilion(content: string): PavilionInfo {
     countryId: countryId || '2',
     region: region || 'Queensland',
     regionId: regionId || '21',
-    firstClassLeague: firstClassLeague || { name: 'V.7', rankText: '#6', leagueId: '2749', url: 'https://www.battrick.org/nl/leagues.asp?leagueID=2749' },
-    oneDayLeague: oneDayLeague || { name: 'IV.2', rankText: '#2', leagueId: '212', url: 'https://www.battrick.org/nl/leagues.asp?leagueID=212' },
-    bt20League: bt20League || { name: 'IV.51', rankText: '#7', leagueId: '7532', url: 'https://www.battrick.org/nl/leagues.asp?leagueID=7532' },
+    // Leagues change every season (promotion / relegation): never fall back to a remembered league.
+    firstClassLeague,
+    oneDayLeague,
+    bt20League,
     teamRankingNational: teamRankingNational || '#170 in Australia',
     teamRankingWorld: teamRankingWorld || '#1202 in the World'
   };
@@ -6040,13 +6045,10 @@ export function parseLeagueTable(content: string, defaultType?: 'First Class' | 
     }
   }
 
-  // Fallback if parsing returned 0 teams
-  if (teams.length === 0) {
-    return getExampleLeagueTable(leagueId || '2749', leagueName, leagueType);
-  }
-
+  // Parsing found no teams: say so (an empty table). Never substitute an example table here, it would be saved
+  // and shown as the real standings.
   return {
-    leagueId: leagueId || '2749',
+    leagueId: leagueId || '',
     leagueName,
     leagueType,
     teams,

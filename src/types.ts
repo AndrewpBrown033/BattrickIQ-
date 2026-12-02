@@ -260,6 +260,8 @@ export interface ClubFinances {
   seasonPaymentsOut?: number;
   seasonProfitLoss?: number;
   seasonLabel?: string;
+  /** Season number as printed on the finances page (e.g. 70), when it states one. */
+  seasonNumber?: number;
   /** Real weekly Ground Maintenance bill from the latest billing week on finances.asp. */
   groundMaintenance?: number;
   /** One record per weekly billing run (Player Salaries / Staff / Maintenance / Sponsorship / Interest). */

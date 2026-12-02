@@ -1,4 +1,5 @@
 import { BattrickPlayer, SKILL_LEVELS, getSkillLabel } from '../types';
+import { getSeasonPositionNow, loadSeasonState, seasonWeekForMs } from './season';
 
 export interface PlayerHistoryEntry {
   season: number;
@@ -22,17 +23,10 @@ export interface PlayerHistoryEntry {
 }
 
 export function getCurrentBattrickDate(): { season: number; week: number } {
-  // Season 69, Week 1 started on Monday, July 27, 2026 (UTC)
-  const anchorDate = Date.UTC(2026, 6, 27); // Month is 0-indexed, so 6 is July
-  const now = Date.now();
-  
-  const daysSinceAnchor = Math.floor((now - anchorDate) / (1000 * 60 * 60 * 24));
-  const weeksSinceAnchor = Math.floor(daysSinceAnchor / 7);
-  
-  const season = 69 + Math.floor(weeksSinceAnchor / 16);
-  const week = ((weeksSinceAnchor % 16) + 16) % 16 + 1;
-  
-  return { season, week };
+  // The season is tracked in utils/season (14-week seasons, corrected from the finances page / players' ages),
+  // not guessed from a fixed 16-week calendar.
+  const p = getSeasonPositionNow();
+  return { season: p.season, week: p.week };
 }
 
 // Converts date string (e.g. "11/09/2026" or "11/09/2026 00:30" or "2026-09-11") to a millisecond timestamp
@@ -107,7 +101,7 @@ export function getBattrickWeekIndex(dateStr?: string): number | null {
 export function getBattrickDateForString(dateStr: string): { season: number; week: number } | null {
   if (!dateStr) return null;
   let parsedDate = NaN;
-  
+
   if (dateStr.includes('/')) {
     const parts = dateStr.split('/');
     if (parts.length === 3) {
@@ -118,16 +112,8 @@ export function getBattrickDateForString(dateStr: string): { season: number; wee
   }
 
   if (isNaN(parsedDate)) return null;
-
-  const anchorDate = Date.UTC(2026, 6, 27);
-  // Add 12 hours to safely put it in the middle of the day before division
-  const daysSinceAnchor = Math.floor((parsedDate + (12*60*60*1000) - anchorDate) / (1000 * 60 * 60 * 24));
-  const weeksSinceAnchor = Math.floor(daysSinceAnchor / 7);
-  
-  const season = 69 + Math.floor(weeksSinceAnchor / 16);
-  const week = ((weeksSinceAnchor % 16) + 16) % 16 + 1;
-  
-  return { season, week };
+  // +12h puts a date-only value in the middle of its day before it is mapped onto a week
+  return seasonWeekForMs(loadSeasonState(), parsedDate + 12 * 60 * 60 * 1000);
 }
 
 // Start a player's history with ONE real entry: what we know right now. Earlier weeks are
@@ -154,8 +140,8 @@ export function generateRealisticHistory(player: BattrickPlayer): PlayerHistoryE
 export function mergePlayerAndTrackHistory(
   existingPlayer: BattrickPlayer, 
   newPlayer: BattrickPlayer,
-  currentSeason: number = 65,
-  currentWeek: number = 10
+  currentSeason: number = getCurrentBattrickDate().season,
+  currentWeek: number = getCurrentBattrickDate().week
 ): BattrickPlayer {
   // Ensure existing history exists
   let existingHistory = existingPlayer.history ? [...existingPlayer.history] : [];

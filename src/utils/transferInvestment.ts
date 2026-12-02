@@ -1,4 +1,6 @@
 import type { BuyRecommendation, SquadGapNeed, TransferListing } from './transferList';
+import { weeksAcrossSeasonEnd, levelAfterWeeks } from './trainingForecast';
+import { getSeasonPositionNow } from './season';
 import { estimateWeeksToNextLevel } from '../parser';
 import { hoursUntilDeadline } from './transferWatchlist';
 import { estimateOwnershipCost, MIN_CONTRACT_WEEKS } from './transferCosting';
@@ -51,9 +53,10 @@ function needMatchesPrimary(n: SquadGapNeed, p: Primary): boolean {
 export function annotateInvestments(
   recs: BuyRecommendation[],
   needs: SquadGapNeed[],
-  ctx: { coachLevel?: number; cash?: number; wageWeeks?: number; weeklyOutgoings?: number } = {}
+  ctx: { coachLevel?: number; cash?: number; wageWeeks?: number; weeklyOutgoings?: number; season?: { weeks: number; weeksLeft: number } } = {}
 ): Map<string, InvestmentView> {
   const coach = ctx.coachLevel ?? 9;
+  const sp = ctx.season ?? getSeasonPositionNow(); // season length + weeks until players age a year
   const wageWeeks = ctx.wageWeeks ?? MIN_CONTRACT_WEEKS;
   const out = new Map<string, InvestmentView>();
 
@@ -79,10 +82,15 @@ export function annotateInvestments(
       let weeksPerPop: number | undefined;
       let inSeason: number | undefined;
       if (primary && now < 20) {
-        const w = estimateWeeksToNextLevel(now, age, 1, coach, primary);
+        // Allow for the age step at the season change: the player is a year older for the rest of the wait.
+        const w = weeksAcrossSeasonEnd((a) => estimateWeeksToNextLevel(now, a, 1, coach, primary), age, sp.weeksLeft, sp.weeks);
         if (w > 0 && Number.isFinite(w)) {
           weeksPerPop = w;
-          inSeason = Math.min(20, Math.round((now + 16 / w) * 10) / 10);
+          const lvl = levelAfterWeeks({
+            level: now, age, weeks: sp.weeks, weeksLeftInSeason: sp.weeksLeft, seasonWeeks: sp.weeks,
+            weeksAtLevel: (l, a) => estimateWeeksToNextLevel(l, a, 1, coach, primary),
+          });
+          inSeason = Math.min(20, Math.round(lvl * 10) / 10);
         }
       }
 

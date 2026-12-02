@@ -1,4 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { applySeasonDetection, type FreshFlags } from '../utils/seasonRollover';
+import SeasonCard from './SeasonCard';
 import { createPortal } from 'react-dom';
 import { BattrickPlayer, ClubFinances, BattrickGame, PavilionInfo, DiaryEntry } from '../types';
 import { parseBattrickPage, isNameMatch, extractTeamIdsFromMatchInfoHtml } from '../parser';
@@ -519,8 +521,34 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
     newFin?: ClubFinances, 
     newFixtures?: BattrickGame[], 
     newPavilion?: PavilionInfo,
-    newDiary?: DiaryEntry[]
+    newDiary?: DiaryEntry[],
+    fresh: FreshFlags & { skip?: boolean } = {}
   ) => {
+    // Has a new Battrick season started? If so, archive the old one and roll the data over BEFORE saving: players
+    // a year older, last season's season-to-date finances / draw / leagues cleared. `fresh` says which parts were
+    // just read from Battrick (those already describe the new season and are kept as read).
+    if (!fresh.skip) {
+      try {
+        const det = applySeasonDetection(
+          { squad: newSquad, finances: newFin, fixtures: newFixtures, pavilion: newPavilion, diary: newDiary },
+          { fresh }
+        );
+        newSquad = det.data.squad ?? newSquad;
+        newFin = det.data.finances ?? newFin;
+        newFixtures = det.data.fixtures ?? newFixtures;
+        newPavilion = det.data.pavilion ?? newPavilion;
+        if (det.report) {
+          const r = det.report;
+          addSyncLog(
+            'squad',
+            `New season detected (Season ${r.toSeason}, ${r.reason}): ${r.agedPlayers ? r.agedPlayers + ' players a year older, ' : ''}${r.removedFixtures ? r.removedFixtures + ' old fixtures cleared, ' : ''}${r.clearedLeagues || r.clearedLeagueTables ? 'old leagues cleared, ' : ''}last season archived.`,
+            'success'
+          );
+        }
+      } catch (e) {
+        console.error('Season detection failed; saving without it', e);
+      }
+    }
     localStorage.setItem('bt_squad', JSON.stringify(newSquad));
     if (newFin) {
       localStorage.setItem('bt_finances', JSON.stringify(newFin));
@@ -721,7 +749,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
         localStorage.setItem('bt_team_name', result.teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       }
-      saveToLocalStorage(merged, activeFinances, activeFixtures.length > 0 ? activeFixtures : undefined, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined);
+      saveToLocalStorage(merged, activeFinances, activeFixtures.length > 0 ? activeFixtures : undefined, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined, { squad: true });
       setImportMessage({ text: `Successfully synced ${result.count} players into your squad!`, success: true });
       addSyncLog('squad', `Imported & updated squad roster (${result.count} players)`, 'success');
       
@@ -769,7 +797,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
       const updatedFin = mergeFinances(activeFinances, result.finances as Partial<ClubFinances>);
       financesRef.current = updatedFin;
       setFinances(updatedFin);
-      saveToLocalStorage(activeSquad, updatedFin, activeFixtures.length > 0 ? activeFixtures : undefined, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined);
+      saveToLocalStorage(activeSquad, updatedFin, activeFixtures.length > 0 ? activeFixtures : undefined, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined, { finances: result.type === 'finances' });
       setImportMessage({ text: result.type === 'club' ? 'Successfully parsed and synced club staff & morale levels!' : `Successfully parsed and synced club finances!`, success: true });
       addSyncLog(result.type, result.type === 'club' ? 'Synchronized club staff levels & morale' : `Synchronized weekly finances & staff ratios`, 'success');
       
@@ -800,7 +828,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
         localStorage.setItem('bt_team_name', result.teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       }
-      saveToLocalStorage(activeSquad, activeFinances, result.fixtures, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined);
+      saveToLocalStorage(activeSquad, activeFinances, result.fixtures, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined, { fixtures: true });
       const teamMsg = result.teamName ? ` for ${result.teamName}` : '';
       setImportMessage({ text: `Successfully parsed and synced ${result.fixtures.length} club fixtures${teamMsg}!`, success: true });
       addSyncLog('fixtures', `Synchronized ${result.fixtures.length} club fixtures${teamMsg}`, 'success');
@@ -830,7 +858,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
         localStorage.setItem('bt_team_name', result.teamName);
         window.dispatchEvent(new Event('bt_team_name_updated'));
       }
-      saveToLocalStorage(activeSquad, activeFinances, updatedFixtures, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined);
+      saveToLocalStorage(activeSquad, activeFinances, updatedFixtures, activePavilion || undefined, activeDiary.length > 0 ? activeDiary : undefined, { fixtures: true });
       const teamMsg = result.teamName ? ` (${result.teamName})` : '';
       setImportMessage({ text: `Successfully synced match ${result.match.matchId}${teamMsg} into fixtures!`, success: true });
       addSyncLog('fixtures', `Synchronized match ${result.match.matchId} (${result.match.homeTeam} v ${result.match.awayTeam})`, 'success');
@@ -911,7 +939,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
         localStorage.setItem('bt_stadium_synced', 'true');
       }
 
-      saveToLocalStorage(activeSquad, activeFinances, activeFixtures.length > 0 ? activeFixtures : undefined, mergedPavilion, activeDiary.length > 0 ? activeDiary : undefined);
+      saveToLocalStorage(activeSquad, activeFinances, activeFixtures.length > 0 ? activeFixtures : undefined, mergedPavilion, activeDiary.length > 0 ? activeDiary : undefined, { pavilion: true });
       setImportMessage({ text: `Successfully parsed and synced pavilion details: ${mergedPavilion.groundName}!`, success: true });
       addSyncLog('pavilion', `Synchronized pavilion ground detail (${mergedPavilion.groundName})`, 'success');
       
@@ -1498,7 +1526,7 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
     setFixtures(parsedFixtures);
     setPavilion(parsedPavilion);
     
-    saveToLocalStorage(parsedSquad, parsedFinances, parsedFixtures, parsedPavilion || undefined);
+    saveToLocalStorage(parsedSquad, parsedFinances, parsedFixtures, parsedPavilion || undefined, undefined, { skip: true });
 
     setImportMessage({
       text: "⚡ Success! Loaded complete Demo Club: 11 active players, custom training nets, £4.5M bank cash, 1,450 club members, active fixtures & stadium specs.",
@@ -1757,6 +1785,8 @@ export default function SyncHub({ setActiveTab }: SyncHubProps) {
           </div>
         </div>
       )}
+
+      <SeasonCard />
 
       {/* Sync Box (Available in both states) */}
       {(showSyncControls || squad.length === 0) && (

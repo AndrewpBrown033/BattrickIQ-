@@ -47,7 +47,7 @@ const store = (init: Record<string, string>) => ({ getItem: (k: string) => init[
 
   // ---- page-level (needs a DOM) ----
   let JSDOM: any = null;
-  try { JSDOM = (await import('jsdom')).JSDOM; } catch { /* optional */ }
+  try { const mod = 'jsdom'; JSDOM = (await import(mod)).JSDOM; } catch { /* optional */ }
   if (!JSDOM) {
     console.log('  --  page-level tests skipped (install jsdom to run them: npm i -D jsdom)');
   } else {

@@ -94,4 +94,21 @@ test('Jarvis system prompt carries the training rules; mechanics prompt is accur
   assert.equal(weeksFor(squad[0], 'stamina', 1), 6);
 });
 
+test('with a season position the briefing states it and the pop times allow for the age step', () => {
+  const young: any[] = [P('1', 'Straddler', 24, { batting: 8 }, { batting: 1 }, 'Batter')];
+  const mid = buildTrainingBriefing(young, null, [], { season: 70, week: 2, weeks: 14, weeksLeft: 12 });
+  const late = buildTrainingBriefing(young, null, [], { season: 70, week: 14, weeks: 14, weeksLeft: 1 });
+  assert.match(mid, /Season 70, week 2 of 14/);
+  assert.match(late, /year older/);
+  const w = (t: string) => Number((t.match(/batting x1 \(level 8, ~([\d.]+)w/) || [])[1]);
+  assert.ok(w(late) >= w(mid), `late-season wait ${w(late)} should be >= mid-season ${w(mid)} (he turns a year older)`);
+  const none = buildTrainingBriefing(young, null, []);
+  assert.ok(!/Season \d+, week/.test(none), 'no season line when none is given');
+  assert.ok(!/NaN|Infinity|undefined/.test(late), late);
+});
+test('Jarvis prompt tells it about the 14-week season and the age change', () => {
+  assert.match(TRAINING_MECHANICS_PROMPT, /about 14 weeks/);
+  assert.match(TRAINING_MECHANICS_PROMPT, /year older/);
+});
+
 console.log(`\n${n} tests passed`);

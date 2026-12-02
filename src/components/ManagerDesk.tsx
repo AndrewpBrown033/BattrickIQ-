@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { formatSeasonWeek, getSeasonPositionNow } from '../utils/season';
 import {
   DollarSign,
   Swords,
@@ -84,8 +85,7 @@ export default function ManagerDesk({ setActiveTab }: ManagerDeskProps) {
     setTeamName(localStorage.getItem('bt_team_name') || 'Your Club');
     setPavilion(loadJson<PavilionInfo | null>('bt_pavilion', null));
     setStadium(loadJson<StadiumConfig | null>('bt_stadium', null));
-    const sw = localStorage.getItem('bt_season_week');
-    if (sw) setSeasonWeek(sw);
+    setSeasonWeek(formatSeasonWeek(getSeasonPositionNow()));
   };
 
   useEffect(() => {

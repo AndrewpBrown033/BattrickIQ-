@@ -12,6 +12,15 @@ import type { BattrickPlayer, ClubFinances } from '../types';
 import { estimateWeeksToNextLevel } from '../parser';
 import { MAX_NETS_PER_WEEK } from './trainingNets';
 import { primaryOf } from './scoutBuyFit';
+import { weeksAcrossSeasonEnd } from './trainingForecast';
+
+/** Where we are in the season (from utils/season). Used so forecasts allow for players turning a year older. */
+export interface SeasonCtx {
+  season: number;
+  week: number;
+  weeks: number;
+  weeksLeft: number;
+}
 
 export type TrainSkill = 'batting' | 'bowling' | 'keeping' | 'fielding' | 'stamina';
 export type PrimarySkill = 'batting' | 'bowling' | 'keeping';
@@ -38,6 +47,7 @@ export const TRAINING_MECHANICS_PROMPT = `TRAINING MECHANICS (community sources 
 - Batting, bowling and keeping train faster when the player is young; the forecast slows steeply with age. Higher current level also takes longer.
 - Stamina maxes at level 11 (other skills 20). Individual stamina nets take about 6 / 4 / 3 weeks for 1 / 2 / 3 nets (ages 17-32). Squad training for stamina or fielding is about 5.5 weeks per pop.
 - Concentration and Consistency need Sports Psychologists. Concentration comes from batting, keeping or fielding nets; Consistency from bowling, keeping or fielding nets. Psychologists attend only the first net of each TYPE, so extra nets of one type do not stack, but mixing types speeds it up. These train FASTER with age (about 14 weeks at 17 down to 4 weeks from 34 on, single net type).
+- A season is about 14 weeks. Every player gets a year older when the season changes, which slows primary-skill training (and speeds up Concentration/Consistency). The weeks-to-pop figures in the briefing already allow for that, so a pop that straddles the season end takes longer than the same pop in mid-season.
 - Weeks-to-pop figures assume a Superb (9) coach unless the briefing says otherwise.
 
 TRAINING ANSWERS: when asked about training, nets or who to develop, answer from the [TRAINING] section of the briefing. Use its numbers exactly, name players and skills, say how many nets each gets, and give the weeks. If the section says data is missing (no nets synced, no staff counts), say so instead of guessing. Never promise a pop date; call forecasts estimates.`;
@@ -74,15 +84,14 @@ export function weeksFor(
   p: BattrickPlayer,
   key: TrainSkill,
   nets: number,
-  opts: { coachLevel?: number; squadTraining?: boolean } = {}
+  opts: { coachLevel?: number; squadTraining?: boolean; weeksLeftInSeason?: number; seasonWeeks?: number } = {}
 ): number {
-  return estimateWeeksToNextLevel(
-    levelOf(p, key),
+  // With a season position, a wait that runs past the season end is finished at the next age (he is a year older then).
+  return weeksAcrossSeasonEnd(
+    (age) => estimateWeeksToNextLevel(levelOf(p, key), age, nets, opts.coachLevel ?? DEFAULT_COACH_LEVEL, key, !!opts.squadTraining),
     p.age || 25,
-    nets,
-    opts.coachLevel ?? DEFAULT_COACH_LEVEL,
-    key,
-    !!opts.squadTraining
+    opts.weeksLeftInSeason,
+    opts.seasonWeeks
   );
 }
 
@@ -104,9 +113,11 @@ export function suggestNetAllocation(
   squad: BattrickPlayer[],
   freeNets: number,
   gaps: RatingGapLike[] = [],
-  coachLevel = DEFAULT_COACH_LEVEL
+  coachLevel = DEFAULT_COACH_LEVEL,
+  season?: SeasonCtx
 ): NetSuggestion[] {
   if (!(freeNets > 0)) return [];
+  const seasonOpts = season ? { weeksLeftInSeason: season.weeksLeft, seasonWeeks: season.weeks } : {};
   const openGapKeys = new Set(gaps.filter((g) => g.gap > 0).map((g) => g.key));
 
   type State = { p: BattrickPlayer; skill: PrimarySkill; base: number; added: number; weeks0: number; gap?: string };
@@ -118,11 +129,11 @@ export function suggestNetAllocation(
     if (levelOf(p, skill) >= 20) continue;
     const base = netsOf(p)[skill];
     const gap = SKILL_TO_GAPS[skill].find((k) => openGapKeys.has(k));
-    states.push({ p, skill, base, added: 0, weeks0: weeksFor(p, skill, base, { coachLevel }), gap });
+    states.push({ p, skill, base, added: 0, weeks0: weeksFor(p, skill, base, { coachLevel, ...seasonOpts }), gap });
   }
 
   const pops = (st: State, extra: number) => {
-    const w = weeksFor(st.p, st.skill, st.base + extra, { coachLevel });
+    const w = weeksFor(st.p, st.skill, st.base + extra, { coachLevel, ...seasonOpts });
     return Number.isFinite(w) && w > 0 ? 1 / w : 0;
   };
 
@@ -147,7 +158,7 @@ export function suggestNetAllocation(
       skill: s.skill,
       nets: s.added,
       weeksBefore: s.weeks0,
-      weeksAfter: weeksFor(s.p, s.skill, s.base + s.added, { coachLevel }),
+      weeksAfter: weeksFor(s.p, s.skill, s.base + s.added, { coachLevel, ...seasonOpts }),
       closesGap: s.gap,
     }))
     .sort((a, b) => b.nets - a.nets || a.weeksAfter - b.weeksAfter);
@@ -176,9 +187,16 @@ function staffLine(f: Partial<ClubFinances> | null | undefined): string {
 export function buildTrainingBriefing(
   squad: BattrickPlayer[],
   finances?: Partial<ClubFinances> | null,
-  gaps: RatingGapLike[] = []
+  gaps: RatingGapLike[] = [],
+  season?: SeasonCtx
 ): string {
   const lines: string[] = ['\n[TRAINING - computed by BattrickIQ, use these numbers]'];
+  const so = season ? { weeksLeftInSeason: season.weeksLeft, seasonWeeks: season.weeks } : {};
+  if (season) {
+    lines.push(
+      `- Season ${season.season}, week ${season.week} of ${season.weeks}: about ${Math.max(0, Math.round(season.weeksLeft))} weeks until the season changes and every player gets a year older. Weeks below already allow for that age change.`
+    );
+  }
 
   if (!squad.length) {
     lines.push('No squad synced, so no training advice is possible. Ask the manager to sync the roster first.');
@@ -213,7 +231,7 @@ export function buildTrainingBriefing(
     const n = netsOf(p);
     const parts = (['batting', 'bowling', 'keeping', 'fielding', 'stamina'] as TrainSkill[])
       .filter((k) => n[k] > 0)
-      .map((k) => `${k} x${n[k]} (level ${levelOf(p, k)}, ${fmtWeeks(weeksFor(p, k, n[k]))} to next level)`);
+      .map((k) => `${k} x${n[k]} (level ${levelOf(p, k)}, ${fmtWeeks(weeksFor(p, k, n[k], so))} to next level)`);
     if (parts.length) training.push(`  - ${p.name} (${p.age ?? '?'}y): ${parts.join('; ')}`);
     else idle.push(p);
   }
@@ -230,13 +248,13 @@ export function buildTrainingBriefing(
       .slice(0, 6)
       .map((p) => {
         const prim = primaryOf({ name: p.name, age: p.age || 25, role: p.role, skills: (p.skills || {}) as any });
-        return `${p.name} (${p.age ?? '?'}y, ${prim.key} ${prim.value}, ${fmtWeeks(weeksFor(p, prim.key as TrainSkill, 1))} with 1 net)`;
+        return `${p.name} (${p.age ?? '?'}y, ${prim.key} ${prim.value}, ${fmtWeeks(weeksFor(p, prim.key as TrainSkill, 1, so))} with 1 net)`;
       });
     lines.push(`- No nets (${idle.length} players). Youngest, who gain most from training: ${youngest.join('; ')}.`);
   }
 
   if (free > 0) {
-    const sug = suggestNetAllocation(squad, free, gaps);
+    const sug = suggestNetAllocation(squad, free, gaps, DEFAULT_COACH_LEVEL, season);
     if (sug.length) {
       lines.push(`- Suggested use of the ${free} free net(s) (primary skills only, highest pops-per-week gain, gap skills favoured):`);
       for (const s of sug) {

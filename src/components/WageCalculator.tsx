@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { getSeasonPositionNow } from '../utils/season';
 import { getBattrickWeekIndex } from '../utils/history';
 import { BattrickPlayer, ClubFinances, BattrickGame, StadiumConfig, DiaryEntry, ParsedBattrickMatch } from '../types';
 import { buildFinancialProjections } from '../parser';
@@ -1192,7 +1193,12 @@ export default function WageCalculator() {
           <div className="flex items-center justify-between mb-4">
             <h3 className="font-display font-bold text-sm text-slate-800 flex items-center gap-2">
               <Landmark className="w-5 h-5 text-indigo-600" />
-              Season Financial Summary{finances.seasonLabel ? ` — ${finances.seasonLabel}` : ''}
+              Season Financial Summary{finances.seasonNumber ? ` — Season ${finances.seasonNumber}` : ''}{finances.seasonLabel ? ` (${finances.seasonLabel})` : ''}
+              {finances.seasonNumber !== undefined && finances.seasonNumber < getSeasonPositionNow().season && (
+                <span className="ml-2 text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">
+                  last season: sync your finances
+                </span>
+              )}
             </h3>
             <span className="text-[10px] font-mono text-slate-400 uppercase">From your synced Finances ledger</span>
           </div>
@@ -1882,12 +1888,12 @@ export default function WageCalculator() {
             </div>
           </div>
 
-          {/* Interactive 16-Week Season Ledger Table */}
+          {/* Interactive Season Ledger Table (rows come from your upcoming fixtures) */}
           <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
               <div>
                 <h4 className="font-display font-bold text-xs text-slate-700 uppercase tracking-wider font-mono">
-                  16-Week Match Ledger & Cash Projection (Fixtures Integrated)
+                  Match Ledger & Cash Projection · next {ledgerData.length} {ledgerData.length === 1 ? 'match' : 'matches'} (Fixtures Integrated)
                 </h4>
                 <p className="text-[11px] text-slate-500 mt-0.5">Adjust venues, match types, or opponents per week to refine your forecast!</p>
                 <p className="text-[10px] text-slate-400 mt-0.5">
