@@ -15,6 +15,7 @@ import {
 } from '../utils/transferWatchlist';
 import { getCustomUser, onCustomAuthStateChanged } from '../lib/customAuth';
 import { claimBotLease, getBotLeaseState, LEASE_EVENT } from '../utils/watchBotLease';
+import { decideWatchPoll, describeWatchPoll, CHECK_WINDOW_MS } from '../utils/watchPolling';
 import {
   enableBotBid,
   disableBotBid,
@@ -29,7 +30,11 @@ import WatchFitPanel from './WatchFitPanel';
 import { SKILL_LEVELS, getSkillLabel } from '../types';
 import type { BattrickPlayer } from '../types';
 
-const POLL_MS = 60_000;
+/**
+ * How often the page asks "is any armed auction due for a check?". This is a local clock comparison only; the network is
+ * touched only when decideWatchPoll says an auction is in its final minutes (see utils/watchPolling).
+ */
+const EVAL_MS = 5_000;
 
 export default function TransferWatchPage() {
   const { requireAuth, ensureSession, username, password } = useBattrickAuth();
@@ -396,7 +401,7 @@ export default function TransferWatchPage() {
           lastCost: plan.nextBid,
           lastBidderTeam: teamName || panel.bidderTeam || entry.lastBidderTeam,
           expectedBid: nextExpectedBid(plan.nextBid, panel.askingPrice),
-          lastBotAction: `Bid placed £${plan.nextBid.toLocaleString()} — recheck in 1 min`,
+          lastBotAction: `Bid placed £${plan.nextBid.toLocaleString()} — rechecking in the last ${Math.round(CHECK_WINDOW_MS / 60_000)} min of the auction`,
         });
         setGlobalMsg(`Bid £${plan.nextBid.toLocaleString()} on ${entry.name}`);
       } else if (plan.action === 'outbid_over_max' || plan.action === 'at_max') {
@@ -417,10 +422,14 @@ export default function TransferWatchPage() {
 
   useEffect(() => {
     const id = window.setInterval(() => {
-      loadWatchlist()
-        .filter((w) => w.botEnabled && w.maxBid && w.status !== 'sold')
-        .forEach((w) => void tickOne(w));
-    }, POLL_MS);
+      const now = Date.now();
+      loadWatchlist().forEach((w) => {
+        if (inFlight.current.has(w.playerId)) return;
+        // Armed auctions are only looked at in their last 3 minutes (and once after the end). Earlier than that
+        // there is nothing to do, so no request is made.
+        if (decideWatchPoll(w, now).due) void tickOne(w);
+      });
+    }, EVAL_MS);
     return () => window.clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [username, password]);
@@ -538,6 +547,10 @@ export default function TransferWatchPage() {
           <h2 className="text-lg font-black text-slate-900">Transfer Watch</h2>
           <p className="text-xs text-slate-600 mt-0.5">
             All skills + Jarvis buy-fit update on Check now. Sorted by soonest auction end.
+          </p>
+          <p className="text-[11px] text-slate-500 mt-0.5">
+            The bot only checks an auction in its last {Math.round(CHECK_WINDOW_MS / 60_000)} minutes (and once after it ends), so nothing is polled until
+            then. Check now works any time.
           </p>
           {(syncMsg || syncing) && (
             <p className="text-[11px] text-slate-500 mt-1">{syncing ? 'Syncing across devices…' : syncMsg}</p>
@@ -726,6 +739,12 @@ export default function TransferWatchPage() {
                       </div>
                     );
                   })()}
+                  {w.botEnabled && w.maxBid
+                    ? (() => {
+                        const note = describeWatchPoll(decideWatchPoll(w, nowMs));
+                        return note ? <div className="text-[10px] text-slate-500 mt-0.5">{note}</div> : null;
+                      })()
+                    : null}
                 </div>
               </div>
 
