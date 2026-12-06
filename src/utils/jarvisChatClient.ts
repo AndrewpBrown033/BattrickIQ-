@@ -76,6 +76,7 @@ export async function callJarvisOpenRouter(opts: {
   let reply = '';
   let useClientFallback = false;
   let serverVerdict: Error | null = null; // a definite answer from the server (bad key, no credits, unknown model)
+  let serverFailure: ServerFailure | null = null; // why the server route failed, kept so the final error can say so
 
   try {
     const response = await fetch('/api/coach-chat', {
@@ -93,24 +94,29 @@ export async function callJarvisOpenRouter(opts: {
     const contentType = response.headers.get('content-type') || '';
     if (!contentType.includes('json')) {
       useClientFallback = true; // no API server behind this host (HTML / 404 page)
+      serverFailure = { status: response.status, notJson: true };
     } else {
       const data: any = await response.json().catch(() => ({}));
       if (data.success && data.reply) {
         reply = data.reply;
       } else if (response.status >= 500 || !data.error) {
         useClientFallback = true; // the server itself had a problem: try OpenRouter directly
+        serverFailure = { status: response.status, message: data.error ? String(data.error) : undefined };
       } else {
         serverVerdict = new Error(describeOpenRouterError(response.status, String(data.error), activeModel));
       }
     }
   } catch {
     useClientFallback = true; // network failure reaching our own server: try OpenRouter directly
+    serverFailure = { unreachable: true };
   }
 
   if (serverVerdict) throw serverVerdict;
 
   if (useClientFallback && !reply) {
-    const orRes = await fetchOpenRouter('https://openrouter.ai/api/v1/chat/completions', {
+    let orRes: Response;
+    try {
+      orRes = await fetchOpenRouter('https://openrouter.ai/api/v1/chat/completions', {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${activeOpenRouterKey}`,
@@ -135,11 +141,23 @@ export async function callJarvisOpenRouter(opts: {
         ],
       }),
     });
+    } catch (e) {
+      // The browser could not reach OpenRouter either. Say what really happened, including why our own server failed,
+      // instead of blaming the network for everything.
+      const health = serverFailure ? await probeApiHealth() : 'unknown';
+      throw new Error(explainJarvisFailure({ server: serverFailure, health, directUnreachable: true }) || (e as Error).message);
+    }
     if (!orRes.ok) {
       const errData = await orRes.json().catch(() => ({}));
       throw new Error(describeOpenRouterError(orRes.status, errData.error?.message, activeModel));
     }
     const orData = await orRes.json();
+    if (orData?.error) {
+      // OpenRouter can answer HTTP 200 with the failure in the body (provider error, rate limit...)
+      const code = Number(orData.error.code) || 502;
+      const raw = orData.error.metadata?.raw ? `${orData.error.message}: ${String(orData.error.metadata.raw).slice(0, 300)}` : orData.error.message;
+      throw new Error(describeOpenRouterError(code, raw, activeModel));
+    }
     reply = orData.choices?.[0]?.message?.content || '';
     if (!reply) throw new Error('Empty response from OpenRouter.');
   }
@@ -165,4 +183,59 @@ export function describeOpenRouterError(status: number, message: string | undefi
     return `The model "${model}" isn't available on OpenRouter (${raw}). Pick another model in Jarvis Settings.`;
   }
   return raw;
+}
+
+/** What we know about why the server route (/api/coach-chat) failed. */
+export interface ServerFailure {
+  status?: number;
+  /** The error text the server sent back, if it sent JSON. */
+  message?: string;
+  /** The response was a web page, not JSON: there is no working API server behind this host. */
+  notJson?: boolean;
+  /** The request never got an answer at all. */
+  unreachable?: boolean;
+}
+
+/** Is our own API server alive? (GET /api/health, short timeout.) Only used to explain a failure. */
+export async function probeApiHealth(timeoutMs = 4000): Promise<'up' | 'down'> {
+  try {
+    const ctl = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+    const timer = ctl ? setTimeout(() => ctl.abort(), timeoutMs) : undefined;
+    const res = await fetch('/api/health', ctl ? { signal: ctl.signal } : undefined);
+    if (timer) clearTimeout(timer);
+    if (!res.ok || !(res.headers.get('content-type') || '').includes('json')) return 'down';
+    const data: any = await res.json().catch(() => null);
+    return data?.status === 'ok' ? 'up' : 'down';
+  } catch {
+    return 'down';
+  }
+}
+
+/**
+ * One honest sentence or two when Jarvis could not get an answer: what our server did, and whether the browser's own
+ * direct route to OpenRouter was possible. (Before, a server failure was thrown away and the message only blamed
+ * the network.)
+ */
+export function explainJarvisFailure(i: { server: ServerFailure | null; health: 'up' | 'down' | 'unknown'; directUnreachable: boolean }): string {
+  const lines: string[] = [];
+  if (i.server) {
+    const where = i.server.status ? ` (/api/coach-chat answered ${i.server.status})` : '';
+    if (i.health === 'down' || i.server.unreachable || i.server.notJson) {
+      lines.push(
+        `The BattrickIQ API server isn't working${where}. It is the service behind /api on your host (the Cloud Run service "api"): check that it is running, and redeploy it if not.`
+      );
+    } else {
+      lines.push(
+        `The Jarvis server is running but could not get an answer from OpenRouter${where}${i.server.message ? `: ${i.server.message}` : ''}.`
+      );
+    }
+  }
+  if (i.directUnreachable) {
+    lines.push(
+      i.server
+        ? "Your browser also can't reach openrouter.ai directly (a VPN, ad-blocker or network filter is blocking it), so there was no backup route."
+        : 'Could not reach OpenRouter. A VPN, ad-blocker or network problem may be blocking openrouter.ai.'
+    );
+  }
+  return lines.join(' ');
 }

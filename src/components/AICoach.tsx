@@ -5,6 +5,7 @@ import { getCustomUser } from '../lib/customAuth';
 import { doc, getDoc, setDoc } from 'firebase/firestore';
 import AICoachHistory from './AICoachHistory';
 import { buildManagerBriefing, JARVIS_SYSTEM_PROMPT } from '../utils/jarvisContext';
+import { callJarvisOpenRouter } from '../utils/jarvisChatClient';
 import { loadJarvisSettingsFromCloud } from '../utils/jarvisSettingsStore';
 import { resolveJarvisModel } from '../utils/jarvisModel';
 
@@ -196,10 +197,8 @@ export default function AICoach({ setActiveTab }: { setActiveTab?: (tab: string)
       let replyText = '';
       let success = false;
       let errorMsg = '';
-      let useClientFallback = false;
 
       const activeOpenRouterKey = openRouterKey || localStorage.getItem('bt_openrouter_api_key') || '';
-      const model = resolveJarvisModel(selectedModel || localStorage.getItem('bt_llm_model'));
 
       if (!activeOpenRouterKey) {
         setLoading(false);
@@ -214,71 +213,19 @@ export default function AICoach({ setActiveTab }: { setActiveTab?: (tab: string)
       }
 
       try {
-        const response = await fetch('/api/coach-chat', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: textToSend,
-            context: teamContext,
-            model,
-            openRouterApiKey: activeOpenRouterKey
-          })
+        // The same server-then-direct call the match Jarvis uses. The full Jarvis instructions (training rules and all)
+        // now go with the request on BOTH routes (the server route used to be given only its own short prompt), and a
+        // failure says what actually went wrong instead of hiding the server's reason.
+        replyText = await callJarvisOpenRouter({
+          message: textToSend,
+          context: teamContext,
+          systemPrompt: JARVIS_SYSTEM_PROMPT,
+          model: selectedModel || undefined,
+          openRouterApiKey: activeOpenRouterKey,
         });
-        const contentType = response.headers.get('content-type') || '';
-        if (response.status === 404 || contentType.includes('text/html')) {
-          useClientFallback = true;
-        } else {
-          const data = await response.json();
-          if (data.success) {
-            replyText = data.reply;
-            success = true;
-          } else {
-            errorMsg = data.error || 'Request failed.';
-          }
-        }
-      } catch {
-        useClientFallback = true;
-      }
-
-      if (useClientFallback) {
-        try {
-          const orRes = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-            method: 'POST',
-            headers: {
-              Authorization: `Bearer ${activeOpenRouterKey}`,
-              'HTTP-Referer': window.location.origin,
-              'X-Title': 'BattrickIQ Manager Advisor',
-              'Content-Type': 'application/json'
-            },
-            body: JSON.stringify({
-              model,
-              messages: [
-                {
-                  role: 'system',
-                  content: JARVIS_SYSTEM_PROMPT
-                },
-                {
-                  role: 'user',
-                  content: `[MANAGER BRIEFING]:\n${teamContext || 'No context yet.'}\n\n[USER INQUIRY]:\n${textToSend}`
-                }
-              ]
-            })
-          });
-          if (!orRes.ok) {
-            const errData = await orRes.json().catch(() => ({}));
-            throw new Error(errData.error?.message || `HTTP ${orRes.status}`);
-          }
-          const orData = await orRes.json();
-          const reply = orData.choices?.[0]?.message?.content;
-          if (reply) {
-            replyText = reply;
-            success = true;
-          } else {
-            throw new Error('Empty response from OpenRouter.');
-          }
-        } catch (orErr: any) {
-          errorMsg = `OpenRouter call failed: ${orErr.message}`;
-        }
+        success = true;
+      } catch (e: any) {
+        errorMsg = e?.message || 'Request failed.';
       }
 
       const finalMessages = [
