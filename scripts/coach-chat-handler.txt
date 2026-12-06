@@ -1,0 +1,98 @@
+  /* coach-chat v2 */
+  // Coach Jarvis — OpenRouter proxy. Client sends key from Jarvis Settings.
+  // v2: says WHY OpenRouter failed (it can answer HTTP 200 with an error in the body), retries one provider hiccup,
+  // reads array-style message content, and honours the caller's systemPrompt / maxTokens.
+  app.post("/api/coach-chat", async (req, res) => {
+    try {
+      const { message, context, model, openRouterApiKey, systemPrompt, maxTokens } = req.body || {};
+      const key = String(openRouterApiKey || process.env.OPENROUTER_API_KEY || "").trim();
+      if (!key) {
+        res.status(400).json({
+          success: false,
+          error: "OpenRouter API key required. Add it in Jarvis Settings.",
+        });
+        return;
+      }
+      if (!message || !String(message).trim()) {
+        res.status(400).json({ success: false, error: "message required" });
+        return;
+      }
+      const chosenModel = String(model || "").trim() || "anthropic/claude-3.5-sonnet";
+      const system =
+        typeof systemPrompt === "string" && systemPrompt.trim()
+          ? systemPrompt.trim()
+          : "You are Coach Jarvis for Battrick cricket management. Give concrete advice on XI, effort (TIE/PAN/GFI), bowling plans, training, transfers, and money. Be concise and decisive.";
+      const userContent = context
+        ? `[CONTEXT]:\n${context}\n\n[MANAGER]:\n${message}`
+        : String(message);
+      const cap = Math.floor(Number(maxTokens));
+      const baseUrl = String(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
+      const payload = JSON.stringify({
+        model: chosenModel,
+        ...(cap > 0 ? { max_tokens: Math.min(cap, 8000) } : {}),
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: userContent },
+        ],
+      });
+
+      const callOnce = async () => {
+        const r = await fetch(`${baseUrl}/chat/completions`, {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${key}`,
+            "HTTP-Referer": "https://battrickiq.app",
+            "X-Title": "BattrickIQ Coach Jarvis",
+            "Content-Type": "application/json",
+          },
+          body: payload,
+        });
+        const data: any = await r.json().catch(() => ({}));
+        return { r, data };
+      };
+      const textOf = (data: any): string => {
+        const c = data?.choices?.[0]?.message?.content;
+        if (typeof c === "string") return c;
+        if (Array.isArray(c)) return c.map((p: any) => (typeof p === "string" ? p : p?.text || "")).join("");
+        return "";
+      };
+      const errorOf = (r: Response, data: any): string => {
+        const e = data?.error;
+        const base = (typeof e === "string" ? e : e?.message) || `OpenRouter HTTP ${r.status}`;
+        const raw = e?.metadata?.raw;
+        return raw && typeof raw === "string" ? `${base}: ${raw.slice(0, 300)}` : String(base);
+      };
+      // A provider hiccup: a 5xx, a 200 that carries an error, or a 200 with no text.
+      const hiccup = (r: Response, d: any) => r.status >= 500 || (r.ok && (!!d?.error || !textOf(d)));
+
+      let { r: orRes, data: orData } = await callOnce();
+      if (hiccup(orRes, orData)) {
+        await new Promise((resolve) => setTimeout(resolve, Number(process.env.COACH_RETRY_MS) || 1200));
+        ({ r: orRes, data: orData } = await callOnce());
+      }
+
+      if (!orRes.ok || orData?.error) {
+        const code = !orRes.ok ? orRes.status : Number(orData?.error?.code);
+        res.status(code >= 400 && code < 600 ? code : 502).json({
+          success: false,
+          error: errorOf(orRes, orData),
+          upstreamStatus: orRes.status,
+        });
+        return;
+      }
+      const reply = textOf(orData);
+      if (!reply) {
+        const why = orData?.choices?.[0]?.finish_reason ? ` (finish reason: ${orData.choices[0].finish_reason})` : "";
+        res.status(502).json({
+          success: false,
+          error: `OpenRouter returned an empty reply${why}. Try another model in Jarvis Settings.`,
+          upstreamStatus: orRes.status,
+        });
+        return;
+      }
+      res.json({ success: true, reply });
+    } catch (err: any) {
+      console.error("coach-chat error", err);
+      res.status(500).json({ success: false, error: err?.message || "Server error" });
+    }
+  });

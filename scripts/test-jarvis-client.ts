@@ -1,6 +1,6 @@
 /** Run: npm run test:jarvisclient */
 import assert from 'node:assert/strict';
-import { callJarvisOpenRouter } from '../src/utils/jarvisChatClient';
+import { callJarvisOpenRouter, explainJarvisFailure } from '../src/utils/jarvisChatClient';
 
 let n = 0;
 type Call = { url: string; body: any };
@@ -51,9 +51,48 @@ async function test(name: string, fn: () => Promise<void>) { await fn(); n++; co
     stubFetch([() => json(404, { success: false, error: 'No endpoints found for foo/bar' })]);
     await assert.rejects(() => callJarvisOpenRouter({ ...base, model: 'foo/bar' }), /isn't available.*Jarvis Settings/);
   });
-  await test('direct path unreachable gives a VPN / blocker hint', async () => {
-    stubFetch([() => html(), () => { throw new TypeError('Failed to fetch'); }]);
-    await assert.rejects(() => callJarvisOpenRouter(base), /Could not reach OpenRouter/);
+  await test('no API server AND the direct route blocked: says both (it used to only blame the network)', async () => {
+    stubFetch([() => html(), () => { throw new TypeError('Failed to fetch'); }, () => html()]);
+    await assert.rejects(() => callJarvisOpenRouter(base), (e: any) => /API server isn't working/.test(e.message) && /can't reach openrouter\.ai directly/.test(e.message));
+  });
+  await test('YOUR CASE: server answers 502, browser cannot reach OpenRouter either -> the server\'s reason is kept', async () => {
+    const calls = stubFetch([
+      () => json(502, { success: false, error: 'Empty response from OpenRouter' }),
+      () => { throw new TypeError('Failed to fetch'); },
+      () => json(200, { status: 'ok' }),
+    ]);
+    await assert.rejects(() => callJarvisOpenRouter(base), (e: any) => {
+      assert.match(e.message, /server is running/);
+      assert.match(e.message, /answered 502/);
+      assert.match(e.message, /Empty response from OpenRouter/);
+      assert.match(e.message, /can't reach openrouter\.ai directly/);
+      assert.doesNotMatch(e.message, /^Could not reach OpenRouter/);
+      return true;
+    });
+    assert.deepEqual(calls.map((c) => c.url), ['/api/coach-chat', 'https://openrouter.ai/api/v1/chat/completions', '/api/health']);
+  });
+  await test('server 502 as a web page (hosting error) and the health check fails too -> "server is down"', async () => {
+    stubFetch([() => new Response('<html>Bad Gateway</html>', { status: 502, headers: { 'content-type': 'text/html' } }), () => { throw new TypeError('Failed to fetch'); }, () => new Response('bad', { status: 502, headers: { 'content-type': 'text/html' } })]);
+    await assert.rejects(() => callJarvisOpenRouter(base), (e: any) => /isn't working \(\/api\/coach-chat answered 502\)/.test(e.message) && /Cloud Run/.test(e.message));
+  });
+  await test('server unreachable entirely and health check fails -> "server is down"', async () => {
+    stubFetch([() => { throw new TypeError('Failed to fetch'); }, () => { throw new TypeError('Failed to fetch'); }, () => { throw new TypeError('Failed to fetch'); }]);
+    await assert.rejects(() => callJarvisOpenRouter(base), /API server isn't working/);
+  });
+  await test('the health check only runs when BOTH routes failed (normal flow unchanged)', async () => {
+    const calls = stubFetch([() => json(500, { success: false, error: 'boom' }), () => json(200, { choices: [{ message: { content: 'fine' } }] })]);
+    assert.equal(await callJarvisOpenRouter(base), 'fine');
+    assert.equal(calls.length, 2);
+  });
+  await test('direct route: an error carried in a 200 body is reported with its reason (not "Empty response")', async () => {
+    stubFetch([() => html(), () => json(200, { error: { code: 429, message: 'Rate limit exceeded: free-models-per-day' } })]);
+    await assert.rejects(() => callJarvisOpenRouter(base), /rate-limiting/);
+    stubFetch([() => html(), () => json(200, { error: { code: 502, message: 'Provider returned error', metadata: { raw: 'upstream timeout' } } })]);
+    await assert.rejects(() => callJarvisOpenRouter(base), (e: any) => /Provider returned error/.test(e.message) && /upstream timeout/.test(e.message) && !/Empty response/.test(e.message));
+  });
+  await test('explainJarvisFailure: with nothing known about the server it keeps the original network hint', async () => {
+    assert.match(explainJarvisFailure({ server: null, health: 'unknown', directUnreachable: true }), /^Could not reach OpenRouter\. A VPN, ad-blocker/);
+    assert.equal(explainJarvisFailure({ server: null, health: 'unknown', directUnreachable: false }), '');
   });
   await test('missing key is reported before any request', async () => {
     const calls = stubFetch([() => json(200, {})]);

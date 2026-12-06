@@ -49,6 +49,17 @@ function applyAgePatch() {
   if (r.stderr) process.stderr.write(r.stderr);
 }
 
+function applyCoachChatPatch() {
+  const patch = path.join(__dirname, 'patch-coach-chat.cjs');
+  if (!fs.existsSync(patch)) return;
+  const r = spawnSync(process.execPath, [patch], {
+    cwd: path.join(__dirname, '..'),
+    encoding: 'utf8',
+  });
+  if (r.stdout) process.stdout.write(r.stdout);
+  if (r.stderr) process.stderr.write(r.stderr);
+}
+
 async function main() {
   let current = '';
   try {
@@ -71,6 +82,7 @@ async function main() {
     console.log('server.ts OK (' + current.length + ' bytes)');
   }
   applyAgePatch();
+  applyCoachChatPatch();
 }
 
 main().catch((e) => {
