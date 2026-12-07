@@ -90,7 +90,7 @@ export default function LineupJarvisPanel({ lineup, squad }: Props) {
         context: briefing.text,
         systemPrompt: LINEUP_ONLY_SYSTEM_PROMPT,
         direct: true,
-        maxTokens: 700,
+        maxTokens: 2000,
       });
       setAnswer(reply || 'No response was generated.');
     } catch (e: any) {
