@@ -1,6 +1,7 @@
 /** Run: npm run test:jarvisclient */
 import assert from 'node:assert/strict';
 import { callJarvisOpenRouter, explainJarvisFailure } from '../src/utils/jarvisChatClient';
+import { replyBudget, cutOffByLength, describeEmptyReply, completionText } from '../src/utils/jarvisTokens';
 
 let n = 0;
 type Call = { url: string; body: any };
@@ -98,6 +99,48 @@ async function test(name: string, fn: () => Promise<void>) { await fn(); n++; co
     const calls = stubFetch([() => json(200, {})]);
     await assert.rejects(() => callJarvisOpenRouter({ ...base, openRouterApiKey: '' }), /API key required/);
     assert.equal(calls.length, 0);
+  });
+  // ---- reply budget: the small maxTokens the Watch / Fixtures screens send must not starve a reasoning model ----
+  await test('replyBudget: a hint gets headroom (min 2000, x4, max 8000); none means no limit', async () => {
+    assert.equal(replyBudget(450), 2000);
+    assert.equal(replyBudget(700), 2800);
+    assert.equal(replyBudget(1500), 6000);
+    assert.equal(replyBudget(5000), 8000);
+    for (const v of [undefined, null, 0, -5, NaN]) assert.equal(replyBudget(v as any), undefined);
+  });
+  await test('direct route: maxTokens 450 is sent as max_tokens 2000, not 450', async () => {
+    const calls = stubFetch([() => html(), () => json(200, { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })]);
+    await callJarvisOpenRouter({ ...base, maxTokens: 450 });
+    assert.equal(calls[1].body.max_tokens, 2000);
+    const none = stubFetch([() => html(), () => json(200, { choices: [{ message: { content: 'ok' } }] })]);
+    await callJarvisOpenRouter({ ...base });
+    assert.equal(none[1].body.max_tokens, undefined);
+  });
+  await test('direct route: an empty reply cut off by length is retried once with the maximum, and succeeds', async () => {
+    const thinking = { choices: [{ message: { content: '', reasoning: 'let me think...' }, finish_reason: 'length' }] };
+    const calls = stubFetch([() => html(), () => json(200, thinking), () => json(200, { choices: [{ message: { content: 'Bid up to £60k.' }, finish_reason: 'stop' }] })]);
+    assert.equal(await callJarvisOpenRouter({ ...base, maxTokens: 450 }), 'Bid up to £60k.');
+    assert.deepEqual(calls.slice(1).map((c) => c.body.max_tokens), [2000, 8000]);
+  });
+  await test('direct route: still empty after the retry names a reasoning model and what to do', async () => {
+    const thinking = { choices: [{ message: { content: '', reasoning: 'thinking...' }, finish_reason: 'length' }] };
+    stubFetch([() => html(), () => json(200, thinking)]);
+    await assert.rejects(() => callJarvisOpenRouter({ ...base, maxTokens: 450 }), (e: any) => /finish reason: length/.test(e.message) && /reasoning model/.test(e.message) && /non-reasoning model/.test(e.message));
+  });
+  await test('the same message through the server route (your case) is kept when the browser cannot reach OpenRouter', async () => {
+    const msg = 'OpenRouter returned an empty reply (finish reason: length). The model used its whole reply budget thinking before it answered (it is a reasoning model). Pick a non-reasoning model in Jarvis Settings, such as a Claude Sonnet.';
+    stubFetch([() => json(502, { success: false, error: msg }), () => { throw new TypeError('Failed to fetch'); }, () => json(200, { status: 'ok' })]);
+    await assert.rejects(() => callJarvisOpenRouter({ ...base, maxTokens: 450 }), (e: any) => /reasoning model/.test(e.message) && /server is running/.test(e.message) && /can't reach openrouter\.ai directly/.test(e.message));
+  });
+  await test('jarvisTokens helpers: reading replies and describing empty ones', async () => {
+    assert.equal(completionText({ choices: [{ message: { content: [{ type: 'text', text: 'A ' }, { type: 'text', text: 'B' }] } }] }), 'A B');
+    assert.equal(cutOffByLength({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }), true);
+    assert.equal(cutOffByLength({ choices: [{ message: { content: 'x' }, finish_reason: 'length' }] }), false, 'a cut-off reply with text is still a reply');
+    assert.equal(cutOffByLength({ error: { message: 'x' }, choices: [] }), false);
+    assert.match(describeEmptyReply({ choices: [{ message: { content: '' }, finish_reason: 'length' }], usage: { completion_tokens_details: { reasoning_tokens: 450 } } }), /reasoning model/);
+    assert.match(describeEmptyReply({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }), /before writing anything/);
+    assert.match(describeEmptyReply({ choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] }), /finish reason: content_filter/);
+    assert.match(describeEmptyReply({}), /^OpenRouter returned an empty reply\. Try another model/);
   });
   console.log(`\n${n} scenarios passed`);
 })();

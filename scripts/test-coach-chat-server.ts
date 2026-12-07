@@ -77,7 +77,10 @@ type Step = { status: number; body: any };
   await test('the caller\'s systemPrompt and maxTokens are used (the old server ignored them)', async () => {
     const r = await call({ systemPrompt: 'LINEUP ONLY', maxTokens: 400 }, [ok('x')]);
     assert.equal(r.seen[0].body.messages[0].content, 'LINEUP ONLY');
-    assert.equal(r.seen[0].body.max_tokens, 400);
+    assert.equal(r.seen[0].body.max_tokens, 2000, 'maxTokens is a hint: it gets headroom (min 2000), so a thinking model can still answer');
+    assert.equal((await call({ maxTokens: 450 }, [ok('x')])).seen[0].body.max_tokens, 2000);
+    assert.equal((await call({ maxTokens: 700 }, [ok('x')])).seen[0].body.max_tokens, 2800);
+    assert.equal((await call({ maxTokens: 1500 }, [ok('x')])).seen[0].body.max_tokens, 6000);
     const capped = await call({ maxTokens: 999999 }, [ok('x')]);
     assert.equal(capped.seen[0].body.max_tokens, 8000, 'capped');
     const none = await call({}, [ok('x')]);
@@ -99,9 +102,33 @@ type Step = { status: number; body: any };
     assert.equal(e200.data.reply, 'ok now');
   });
   await test('a reply with no text says so, including the finish reason', async () => {
-    const empty = { status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } };
+    const empty = { status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'content_filter' }] } };
     const r = await call({}, [empty, empty]);
-    assert.equal(r.status, 502); assert.match(r.data.error, /empty reply \(finish reason: length\)/);
+    assert.equal(r.status, 502); assert.match(r.data.error, /empty reply \(finish reason: content_filter\)/);
+  });
+  await test('YOUR CASE: a reasoning model uses its whole budget thinking -> retried once with the maximum, then answers', async () => {
+    const thinking = { status: 200, body: { choices: [{ message: { content: '', reasoning: 'hmm...' }, finish_reason: 'length' }] } };
+    const r = await call({ maxTokens: 450 }, [thinking, ok('Sign him: he fills your middle-order gap.')]);
+    assert.equal(r.status, 200); assert.equal(r.data.reply, 'Sign him: he fills your middle-order gap.');
+    assert.deepEqual(r.seen.map((x: any) => x.body.max_tokens), [2000, 8000]);
+  });
+  await test('still out of budget after the retry: says it is a reasoning model and what to do (and gives up, no loop)', async () => {
+    const thinking = { status: 200, body: { choices: [{ message: { content: '', reasoning: 'hmm...' }, finish_reason: 'length' }], usage: { completion_tokens_details: { reasoning_tokens: 2000 } } } };
+    const r = await call({ maxTokens: 450 }, [thinking, thinking, thinking, thinking]);
+    assert.equal(r.status, 502);
+    assert.match(r.data.error, /finish reason: length/); assert.match(r.data.error, /reasoning model/); assert.match(r.data.error, /non-reasoning model/);
+    assert.equal(r.upstreamCalls, 2, 'one normal try + one with the maximum, no more');
+    const plain = await call({ maxTokens: 450 }, [{ status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } }, { status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } }]);
+    assert.match(plain.data.error, /before writing anything/);
+  });
+  await test('no maxTokens (no limit set) and a length cut-off: nothing bigger to retry with, so it reports straight away', async () => {
+    const r = await call({}, [{ status: 200, body: { choices: [{ message: { content: '' }, finish_reason: 'length' }] } }]);
+    assert.equal(r.status, 502); assert.equal(r.upstreamCalls, 1);
+  });
+  await test('a provider hiccup followed by a budget cut-off is still handled (plain retry, then the bigger budget)', async () => {
+    const thinking = { status: 200, body: { choices: [{ message: { content: '', reasoning: 'x' }, finish_reason: 'length' }] } };
+    const r = await call({ maxTokens: 450 }, [{ status: 502, body: { error: { message: 'Bad gateway' } } }, thinking, ok('done')]);
+    assert.equal(r.status, 200); assert.equal(r.data.reply, 'done'); assert.equal(r.upstreamCalls, 3);
   });
   await test('message content sent as an array of parts is read', async () => {
     const r = await call({}, [ok([{ type: 'text', text: 'Part one. ' }, { type: 'text', text: 'Part two.' }])]);
