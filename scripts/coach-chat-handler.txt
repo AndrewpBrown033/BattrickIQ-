@@ -1,7 +1,8 @@
-  /* coach-chat v2 */
+  /* coach-chat v3 */
   // Coach Jarvis — OpenRouter proxy. Client sends key from Jarvis Settings.
-  // v2: says WHY OpenRouter failed (it can answer HTTP 200 with an error in the body), retries one provider hiccup,
-  // reads array-style message content, and honours the caller's systemPrompt / maxTokens.
+  // v3: always sets a floor on max_tokens (empty replies with finish_reason=length were
+  // common when the briefing was large and max_tokens was low or unset). Retries once with
+  // a higher budget; truncates huge contexts so the model still has room to answer.
   app.post("/api/coach-chat", async (req, res) => {
     try {
       const { message, context, model, openRouterApiKey, systemPrompt, maxTokens } = req.body || {};
@@ -17,26 +18,46 @@
         res.status(400).json({ success: false, error: "message required" });
         return;
       }
-      const chosenModel = String(model || "").trim() || "anthropic/claude-3.5-sonnet";
+      const chosenModel = String(model || "").trim() || "anthropic/claude-sonnet-4.6";
       const system =
         typeof systemPrompt === "string" && systemPrompt.trim()
           ? systemPrompt.trim()
           : "You are Coach Jarvis for Battrick cricket management. Give concrete advice on XI, effort (TIE/PAN/GFI), bowling plans, training, transfers, and money. Be concise and decisive.";
-      const userContent = context
-        ? `[CONTEXT]:\n${context}\n\n[MANAGER]:\n${message}`
+      // Keep context bounded so the model still has output tokens left.
+      const MAX_CONTEXT_CHARS = Number(process.env.COACH_MAX_CONTEXT_CHARS) || 14000;
+      let ctx = typeof context === "string" ? context : "";
+      if (ctx.length > MAX_CONTEXT_CHARS) {
+        const head = Math.floor(MAX_CONTEXT_CHARS * 0.35);
+        const tail = MAX_CONTEXT_CHARS - head - 80;
+        ctx =
+          ctx.slice(0, head) +
+          "\n\n[...context truncated for length...]\n\n" +
+          ctx.slice(-tail);
+      }
+      const userContent = ctx
+        ? `[CONTEXT]:\n${ctx}\n\n[MANAGER]:\n${message}`
         : String(message);
-      const cap = Math.floor(Number(maxTokens));
       const baseUrl = String(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
-      const payload = JSON.stringify({
-        model: chosenModel,
-        ...(cap > 0 ? { max_tokens: Math.min(cap, 8000) } : {}),
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: userContent },
-        ],
-      });
 
-      const callOnce = async () => {
+      // Floor max_tokens: low caps + large briefings produced empty replies (finish_reason: length).
+      const requested = Math.floor(Number(maxTokens));
+      const floor = Number(process.env.COACH_MIN_TOKENS) || 2000;
+      const ceiling = Number(process.env.COACH_MAX_TOKENS) || 8000;
+      let tokenCap = requested > 0 ? requested : floor;
+      if (tokenCap < floor) tokenCap = floor;
+      if (tokenCap > ceiling) tokenCap = ceiling;
+
+      const buildPayload = (tokens: number) =>
+        JSON.stringify({
+          model: chosenModel,
+          max_tokens: tokens,
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: userContent },
+          ],
+        });
+
+      const callOnce = async (tokens: number) => {
         const r = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
@@ -45,7 +66,7 @@
             "X-Title": "BattrickIQ Coach Jarvis",
             "Content-Type": "application/json",
           },
-          body: payload,
+          body: buildPayload(tokens),
         });
         const data: any = await r.json().catch(() => ({}));
         return { r, data };
@@ -54,7 +75,11 @@
         const c = data?.choices?.[0]?.message?.content;
         if (typeof c === "string") return c;
         if (Array.isArray(c)) return c.map((p: any) => (typeof p === "string" ? p : p?.text || "")).join("");
-        return "";
+        const alt =
+          data?.choices?.[0]?.message?.reasoning ||
+          data?.choices?.[0]?.message?.refusal ||
+          data?.choices?.[0]?.text;
+        return typeof alt === "string" ? alt : "";
       };
       const errorOf = (r: Response, data: any): string => {
         const e = data?.error;
@@ -62,13 +87,17 @@
         const raw = e?.metadata?.raw;
         return raw && typeof raw === "string" ? `${base}: ${raw.slice(0, 300)}` : String(base);
       };
-      // A provider hiccup: a 5xx, a 200 that carries an error, or a 200 with no text.
+      const finishReason = (d: any) => String(d?.choices?.[0]?.finish_reason || "");
       const hiccup = (r: Response, d: any) => r.status >= 500 || (r.ok && (!!d?.error || !textOf(d)));
 
-      let { r: orRes, data: orData } = await callOnce();
+      let { r: orRes, data: orData } = await callOnce(tokenCap);
       if (hiccup(orRes, orData)) {
         await new Promise((resolve) => setTimeout(resolve, Number(process.env.COACH_RETRY_MS) || 1200));
-        ({ r: orRes, data: orData } = await callOnce());
+        const retryTokens =
+          !textOf(orData) && finishReason(orData) === "length"
+            ? Math.min(ceiling, Math.max(tokenCap * 2, 4000))
+            : tokenCap;
+        ({ r: orRes, data: orData } = await callOnce(retryTokens));
       }
 
       if (!orRes.ok || orData?.error) {
@@ -82,11 +111,12 @@
       }
       const reply = textOf(orData);
       if (!reply) {
-        const why = orData?.choices?.[0]?.finish_reason ? ` (finish reason: ${orData.choices[0].finish_reason})` : "";
+        const why = finishReason(orData) ? ` (finish reason: ${finishReason(orData)})` : "";
         res.status(502).json({
           success: false,
-          error: `OpenRouter returned an empty reply${why}. Try another model in Jarvis Settings.`,
+          error: `OpenRouter returned an empty reply${why}. Try another model in Jarvis Settings, or shorten the briefing context.`,
           upstreamStatus: orRes.status,
+          finishReason: finishReason(orData) || undefined,
         });
         return;
       }
