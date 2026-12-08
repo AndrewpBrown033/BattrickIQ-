@@ -69,9 +69,13 @@ export function parseWageFromText(rawText: string): ParsedWage {
   }
 
   // 3) minimum contract wage, only when the sentence is about wages / the contract
+  // It must be MONEY (the amount carries a currency symbol: "during his minimum 6 weeks" gave a minimum wage of 6, which
+  // is a number of weeks) and it must be tied to wage / contract words in the SAME sentence (a bare "at least £51,000" is
+  // the minimum BID, not a wage).
+  const MONEY = '[£$€]\\s*';
   const minRe = new RegExp(
-    `(?:wages?|salary|contract)[^£$€.]{0,80}?(?:at\\s+least|minimum(?:\\s+of)?)\\s*${CUR}\\s*${NUM}` +
-      `|(?:at\\s+least|minimum(?:\\s+of)?)\\s*${CUR}\\s*${NUM}\\s*(?:per\\s+week|a\\s+week|/\\s*w(?:ee)?k|weekly|in\\s+wages)`,
+    `(?:wages?|salary|contract)[^£$€.]{0,100}?\\b(?:minimum|at\\s+least)\\b[^£$€.]{0,60}?${MONEY}${NUM}` +
+      `|\\b(?:at\\s+least|minimum(?:\\s+of)?)\\s*${MONEY}${NUM}\\s*(?:per\\s+week|a\\s+week|/\\s*w(?:ee)?k|weekly|in\\s+wages)`,
     'i'
   );
   const mm = text.match(minRe);

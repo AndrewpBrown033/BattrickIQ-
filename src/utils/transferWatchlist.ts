@@ -8,6 +8,7 @@ export {
 } from './auctionDeadline';
 
 import { onSnapshot, runTransaction } from 'firebase/firestore';
+import { retryAsync, cloudErrorCode } from './retry';
 import { auth, db } from '../lib/firebase';
 import { getCustomUser } from '../lib/customAuth';
 import {
@@ -135,9 +136,10 @@ export function getWatchCloudStatus() {
 
 function friendlyCloudError(e: any): string {
   const msg = String(e?.message || e || 'Cloud save failed');
-  return /permission|insufficient|unauth/i.test(msg)
-    ? 'Cloud permission denied — sign out and back into BattrickIQ, then Sync'
-    : msg.slice(0, 200);
+  if (/permission|insufficient|unauth/i.test(msg)) return 'Cloud permission denied — sign out and back into BattrickIQ, then Sync';
+  const code = cloudErrorCode(e);
+  // keep the Firestore error code in the text: it is what tells a conflict from a network drop from a rules problem
+  return (code && !msg.toLowerCase().includes(code) ? `${msg.slice(0, 180)} (${code})` : msg).slice(0, 200);
 }
 
 function parseCloud(data: any): WatchState {
@@ -203,21 +205,28 @@ async function syncOnce(): Promise<SyncResult> {
     return { ok: false, error: 'Sign in to BattrickIQ with the same account on every device' };
   }
   const uid = user.uid;
-  const local = loadLocalState();
   try {
-    await runTransaction(db, async (tx) => {
-      const ref = watchDocRef(uid);
-      const snap = await tx.get(ref);
-      const cloud = snap.exists() ? parseCloud(snap.data()) : { items: [], removed: {} };
-      const merged = mergeWatchState(local, cloud);
-      const payload = {
-        items: merged.items,
-        removed: merged.removed || {},
-        updatedAt: new Date().toISOString(),
-      };
-      tx.set(ref, payload, { merge: true });
-      writeLocalState({ ...merged, updatedAt: payload.updatedAt }, payload.updatedAt);
-    });
+    // A rejected commit (failed-precondition / aborted / connection reset) is usually transient: run the whole
+    // transaction again (it re-reads the document) a couple of times before reporting a failure.
+    await retryAsync(
+      async () => {
+        const local = loadLocalState(); // fresh each try: it may have changed while we waited
+        await runTransaction(db, async (tx) => {
+          const ref = watchDocRef(uid);
+          const snap = await tx.get(ref);
+          const cloud = snap.exists() ? parseCloud(snap.data()) : { items: [], removed: {} };
+          const merged = mergeWatchState(local, cloud);
+          const payload = {
+            items: merged.items,
+            removed: merged.removed || {},
+            updatedAt: new Date().toISOString(),
+          };
+          tx.set(ref, payload, { merge: true });
+          writeLocalState({ ...merged, updatedAt: payload.updatedAt }, payload.updatedAt);
+        });
+      },
+      { delaysMs: [600, 1800] }
+    );
     lastCloudOkAt = new Date().toISOString();
     lastCloudError = null;
     setSyncStatus(null);
