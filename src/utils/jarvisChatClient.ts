@@ -5,6 +5,7 @@
  */
 import { resolveJarvisModel } from './jarvisModel';
 import { BATTRICK_MECHANICS_PROMPT } from './battrickKnowledge';
+import { replyBudget, MAX_REPLY_BUDGET, completionText, cutOffByLength, describeEmptyReply } from './jarvisTokens';
 export const LINEUP_ONLY_SYSTEM_PROMPT = `You are Coach Jarvis, a cricket selection coach for Battrick. Your ONLY job is the team lineup for the ONE fixture described in the briefing.
 
 IN SCOPE: who plays (the XI and the wicketkeeper), the batting order, the bowling plan (who bowls, in what order / phase, which bowlers to pair), who to rest or swap because of fitness or form, and how the opponent's named players, the pitch and the weather should change those choices.
@@ -45,7 +46,7 @@ For a narrow question (for example only the batting order) answer only that part
  * The browser calls OpenRouter directly only if the server route is missing or itself failing (HTML / network /
  * 5xx). A definite answer from the server (bad key, no credits, unknown model) is reported as-is.
  *
- * `direct` is kept for compatibility but no longer skips the server route. `maxTokens` caps the reply length.
+ * `direct` is kept for compatibility but no longer skips the server route. `maxTokens` is a hint for how long the reply should be (see jarvisTokens: it gets headroom so a reasoning model can still answer).
  */
 export async function callJarvisOpenRouter(opts: {
   message: string;
@@ -114,52 +115,63 @@ export async function callJarvisOpenRouter(opts: {
   if (serverVerdict) throw serverVerdict;
 
   if (useClientFallback && !reply) {
-    let orRes: Response;
-    try {
-      orRes = await fetchOpenRouter('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${activeOpenRouterKey}`,
-        'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://battrickiq.app',
-        'X-Title': 'BattrickIQ Match Jarvis',
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: activeModel,
-        ...(opts.maxTokens ? { max_tokens: opts.maxTokens } : {}),
-        messages: [
-          {
-            role: 'system',
-            content:
-              opts.systemPrompt ||
-              'You are Coach Jarvis for Battrick cricket management. Give concrete match tactics: XI, effort (TIE/PAN/GFI), bowling plans, and targets. Be concise and decisive.',
+    // One request to OpenRouter from the browser. `maxOut` is the real max_tokens (see utils/jarvisTokens).
+    const directAttempt = async (maxOut?: number): Promise<any> => {
+      let orRes: Response;
+      try {
+        orRes = await fetchOpenRouter('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${activeOpenRouterKey}`,
+            'HTTP-Referer': typeof window !== 'undefined' ? window.location.origin : 'https://battrickiq.app',
+            'X-Title': 'BattrickIQ Match Jarvis',
+            'Content-Type': 'application/json',
           },
-          {
-            role: 'user',
-            content: `[MATCH BRIEFING]:\n${opts.context}\n\n[MANAGER QUESTION]:\n${opts.message}`,
-          },
-        ],
-      }),
-    });
-    } catch (e) {
-      // The browser could not reach OpenRouter either. Say what really happened, including why our own server failed,
-      // instead of blaming the network for everything.
-      const health = serverFailure ? await probeApiHealth() : 'unknown';
-      throw new Error(explainJarvisFailure({ server: serverFailure, health, directUnreachable: true }) || (e as Error).message);
+          body: JSON.stringify({
+            model: activeModel,
+            ...(maxOut ? { max_tokens: maxOut } : {}),
+            messages: [
+              {
+                role: 'system',
+                content:
+                  opts.systemPrompt ||
+                  'You are Coach Jarvis for Battrick cricket management. Give concrete match tactics: XI, effort (TIE/PAN/GFI), bowling plans, and targets. Be concise and decisive.',
+              },
+              {
+                role: 'user',
+                content: `[MATCH BRIEFING]:\n${opts.context}\n\n[MANAGER QUESTION]:\n${opts.message}`,
+              },
+            ],
+          }),
+        });
+      } catch (e) {
+        // The browser could not reach OpenRouter either. Say what really happened, including why our own server
+        // failed, instead of blaming the network for everything.
+        const health = serverFailure ? await probeApiHealth() : 'unknown';
+        throw new Error(explainJarvisFailure({ server: serverFailure, health, directUnreachable: true }) || (e as Error).message);
+      }
+      if (!orRes.ok) {
+        const errData = await orRes.json().catch(() => ({}));
+        throw new Error(describeOpenRouterError(orRes.status, errData.error?.message, activeModel));
+      }
+      const orData = await orRes.json();
+      if (orData?.error) {
+        // OpenRouter can answer HTTP 200 with the failure in the body (provider error, rate limit...)
+        const code = Number(orData.error.code) || 502;
+        const raw = orData.error.metadata?.raw ? `${orData.error.message}: ${String(orData.error.metadata.raw).slice(0, 300)}` : orData.error.message;
+        throw new Error(describeOpenRouterError(code, raw, activeModel));
+      }
+      return orData;
+    };
+
+    const firstBudget = replyBudget(opts.maxTokens);
+    let orData = await directAttempt(firstBudget);
+    // A reasoning model can spend the whole budget thinking and return nothing: try once more with all the room there is.
+    if (cutOffByLength(orData) && (firstBudget ?? MAX_REPLY_BUDGET) < MAX_REPLY_BUDGET) {
+      orData = await directAttempt(MAX_REPLY_BUDGET);
     }
-    if (!orRes.ok) {
-      const errData = await orRes.json().catch(() => ({}));
-      throw new Error(describeOpenRouterError(orRes.status, errData.error?.message, activeModel));
-    }
-    const orData = await orRes.json();
-    if (orData?.error) {
-      // OpenRouter can answer HTTP 200 with the failure in the body (provider error, rate limit...)
-      const code = Number(orData.error.code) || 502;
-      const raw = orData.error.metadata?.raw ? `${orData.error.message}: ${String(orData.error.metadata.raw).slice(0, 300)}` : orData.error.message;
-      throw new Error(describeOpenRouterError(code, raw, activeModel));
-    }
-    reply = orData.choices?.[0]?.message?.content || '';
-    if (!reply) throw new Error('Empty response from OpenRouter.');
+    reply = completionText(orData);
+    if (!reply) throw new Error(describeEmptyReply(orData));
   }
 
   return reply;

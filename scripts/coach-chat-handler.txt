@@ -25,18 +25,23 @@
       const userContent = context
         ? `[CONTEXT]:\n${context}\n\n[MANAGER]:\n${message}`
         : String(message);
-      const cap = Math.floor(Number(maxTokens));
+      // maxTokens is "about how long the answer should be", not a hard limit: a reasoning model spends the same limit on
+      // hidden thinking and can run out before it writes a word (empty reply, finish_reason "length"). Give headroom,
+      // and retry once with the maximum if that still happens. (Same numbers as src/utils/jarvisTokens.ts.)
+      const MAX_BUDGET = 8000;
+      const asked = Math.floor(Number(maxTokens));
+      const firstBudget = asked > 0 ? Math.min(MAX_BUDGET, Math.max(asked * 4, 2000)) : undefined;
       const baseUrl = String(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
-      const payload = JSON.stringify({
-        model: chosenModel,
-        ...(cap > 0 ? { max_tokens: Math.min(cap, 8000) } : {}),
-        messages: [
-          { role: "system", content: system },
-          { role: "user", content: userContent },
-        ],
-      });
 
-      const callOnce = async () => {
+      const callOnce = async (maxOut?: number) => {
+        const payload = JSON.stringify({
+          model: chosenModel,
+          ...(maxOut ? { max_tokens: maxOut } : {}),
+          messages: [
+            { role: "system", content: system },
+            { role: "user", content: userContent },
+          ],
+        });
         const r = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
@@ -62,13 +67,44 @@
         const raw = e?.metadata?.raw;
         return raw && typeof raw === "string" ? `${base}: ${raw.slice(0, 300)}` : String(base);
       };
-      // A provider hiccup: a 5xx, a 200 that carries an error, or a 200 with no text.
-      const hiccup = (r: Response, d: any) => r.status >= 500 || (r.ok && (!!d?.error || !textOf(d)));
+      // Out of budget: an empty reply that stopped because of the length limit (usually a reasoning model thinking).
+      const cutOff = (r: Response, d: any) => r.ok && !d?.error && !textOf(d) && d?.choices?.[0]?.finish_reason === "length";
+      // A provider hiccup: a 5xx, a 200 that carries an error, or a 200 with no text for some other reason.
+      const hiccup = (r: Response, d: any) => r.status >= 500 || (r.ok && (!!d?.error || (!textOf(d) && !cutOff(r, d))));
+      const emptyReason = (d: any): string => {
+        const choice = d?.choices?.[0];
+        const finish = choice?.finish_reason;
+        const m = choice?.message;
+        const thinking =
+          !!m?.reasoning ||
+          (Array.isArray(m?.reasoning_details) && m.reasoning_details.length > 0) ||
+          Number(d?.usage?.completion_tokens_details?.reasoning_tokens) > 0;
+        if (finish === "length") {
+          return (
+            "OpenRouter returned an empty reply (finish reason: length). The model used its whole reply budget " +
+            (thinking ? "thinking before it answered (it is a reasoning model)" : "before writing anything") +
+            ". Pick a non-reasoning model in Jarvis Settings, such as a Claude Sonnet."
+          );
+        }
+        return `OpenRouter returned an empty reply${finish ? ` (finish reason: ${finish})` : ""}. Try another model in Jarvis Settings.`;
+      };
 
-      let { r: orRes, data: orData } = await callOnce();
-      if (hiccup(orRes, orData)) {
-        await new Promise((resolve) => setTimeout(resolve, Number(process.env.COACH_RETRY_MS) || 1200));
-        ({ r: orRes, data: orData } = await callOnce());
+      let budget = firstBudget;
+      let orRes!: Response;
+      let orData: any;
+      let hiccupRetried = false;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        ({ r: orRes, data: orData } = await callOnce(budget));
+        if (cutOff(orRes, orData) && (budget ?? MAX_BUDGET) < MAX_BUDGET) {
+          budget = MAX_BUDGET; // ran out of room: try once more with all the room there is
+          continue;
+        }
+        if (hiccup(orRes, orData) && !hiccupRetried) {
+          hiccupRetried = true;
+          await new Promise((resolve) => setTimeout(resolve, Number(process.env.COACH_RETRY_MS) || 1200));
+          continue;
+        }
+        break;
       }
 
       if (!orRes.ok || orData?.error) {
@@ -82,10 +118,9 @@
       }
       const reply = textOf(orData);
       if (!reply) {
-        const why = orData?.choices?.[0]?.finish_reason ? ` (finish reason: ${orData.choices[0].finish_reason})` : "";
         res.status(502).json({
           success: false,
-          error: `OpenRouter returned an empty reply${why}. Try another model in Jarvis Settings.`,
+          error: emptyReason(orData),
           upstreamStatus: orRes.status,
         });
         return;
