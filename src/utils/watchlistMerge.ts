@@ -16,6 +16,8 @@ export type Tombstones = Record<string, string>;
 export interface WatchState {
   items: WatchEntry[];
   removed: Tombstones;
+  /** When this state was last written (ISO). Set by the cloud mirror. */
+  updatedAt?: string;
 }
 
 /** Fields the user sets on purpose. They have their own timestamp (`intentAt`). */

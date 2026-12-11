@@ -16,6 +16,7 @@ import {
 import { getCustomUser, onCustomAuthStateChanged } from '../lib/customAuth';
 import { claimBotLease, getBotLeaseState, LEASE_EVENT } from '../utils/watchBotLease';
 import { decideWatchPoll, describeWatchPoll, CHECK_WINDOW_MS } from '../utils/watchPolling';
+import { cleanBidderName, isMyTeamBidder } from '../utils/bidder';
 import {
   enableBotBid,
   disableBotBid,
@@ -517,12 +518,11 @@ export default function TransferWatchPage() {
   const leadState = (w: WatchEntry): 'leading' | 'outbid' | 'none' | 'unknown' => {
     if (w.status === 'sold') return 'none';
     if (w.botStatus === 'leading') return 'leading';
-    const team = myTeamName().toLowerCase();
-    const bidder = (w.lastBidderTeam || '').trim();
+    const team = myTeamName();
+    // saved entries from before the fix may still carry the junk after the name; clean it, then compare exactly
+    const bidder = cleanBidderName(w.lastBidderTeam);
     if (team && bidder) {
-      return bidder.toLowerCase().includes(team) || team.includes(bidder.toLowerCase())
-        ? 'leading'
-        : 'outbid';
+      return isMyTeamBidder(bidder, team) ? 'leading' : 'outbid';
     }
     if (!w.lastCurrentBid) return 'none';
     return 'unknown';

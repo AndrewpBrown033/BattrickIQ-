@@ -10,6 +10,7 @@
  */
 
 import { parseWageFromText } from './wageParse';
+import { cleanBidderName, isMyTeamBidder } from './bidder';
 import {
   loadWatchlist,
   saveWatchlist,
@@ -120,8 +121,9 @@ export function parseTransferPanelFromHtml(html: string): {
 
   const asking = parseMoney((text.match(/Asking\s*Price:\s*£?\s*([\d,]+)/i) || [])[1]);
   const current = parseMoney((text.match(/Current\s*Bid:\s*£?\s*([\d,]+)/i) || [])[1]);
+  // The team name runs on into the next sentence on the page ("... by Wombles CCC Wages for this player ..."): cut it off.
   const bidder =
-    (text.match(/Current\s*Bid:\s*£?[\d,]+\s*by\s+([A-Za-z0-9 .'-]{2,50})/i) || [])[1]?.trim();
+    cleanBidderName((text.match(/Current\s*Bid:\s*£?[\d,]+\s*by\s+([A-Za-z0-9 .'-]{2,80})/i) || [])[1]) || undefined;
   const deadline =
     (text.match(/Deadline:\s*(\d{1,2}\/\d{1,2}\/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?)/i) || [])[1];
   const suggested = parseMoney(
@@ -291,9 +293,8 @@ export function planBotBid(
   }
   const current = panel.currentBid || 0;
   const next = panel.suggestedBid ?? nextExpectedBid(panel.currentBid, panel.askingPrice);
-  const myTeam = (opts?.myTeamName || '').toLowerCase();
-  const leading =
-    myTeam && panel.bidderTeam && panel.bidderTeam.toLowerCase().includes(myTeam);
+  // Exact club name only: a bidder called "<my club> 2", or a fragment of my club's name, is NOT me (the bot must keep bidding).
+  const leading = isMyTeamBidder(panel.bidderTeam, opts?.myTeamName);
   if (leading) {
     return {
       playerId: entry.playerId,
