@@ -116,7 +116,7 @@ export async function callJarvisOpenRouter(opts: {
 
   if (useClientFallback && !reply) {
     // One request to OpenRouter from the browser. `maxOut` is the real max_tokens (see utils/jarvisTokens).
-    const directAttempt = async (maxOut?: number): Promise<any> => {
+    const directAttempt = async (maxOut: number): Promise<any> => {
       let orRes: Response;
       try {
         orRes = await fetchOpenRouter('https://openrouter.ai/api/v1/chat/completions', {
@@ -129,7 +129,7 @@ export async function callJarvisOpenRouter(opts: {
           },
           body: JSON.stringify({
             model: activeModel,
-            ...(maxOut ? { max_tokens: maxOut } : {}),
+            max_tokens: maxOut,
             messages: [
               {
                 role: 'system',
@@ -167,7 +167,7 @@ export async function callJarvisOpenRouter(opts: {
     const firstBudget = replyBudget(opts.maxTokens);
     let orData = await directAttempt(firstBudget);
     // A reasoning model can spend the whole budget thinking and return nothing: try once more with all the room there is.
-    if (cutOffByLength(orData) && (firstBudget ?? MAX_REPLY_BUDGET) < MAX_REPLY_BUDGET) {
+    if (cutOffByLength(orData) && firstBudget < MAX_REPLY_BUDGET) {
       orData = await directAttempt(MAX_REPLY_BUDGET);
     }
     reply = completionText(orData);

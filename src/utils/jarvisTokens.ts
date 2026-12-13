@@ -7,25 +7,35 @@
  * finish_reason "length". Short answers are asked for in the prompts; the limit is only there to stop a runaway
  * reply, so it gets headroom, and an empty reply cut off by length is retried once with the maximum.
  *
- * The server handler (scripts/coach-chat-handler.txt) applies the same numbers; keep them in step.
+ * The SERVER (scripts/coach-chat-handler.txt) applies this policy for the server route; the browser's direct route
+ * applies it itself. The browser sends the caller's raw hint to the server so the policy is applied once, not twice.
  */
 export const MAX_REPLY_BUDGET = 8000;
-export const MIN_REPLY_BUDGET = 2000;
-export const BUDGET_HEADROOM = 4;
+/** No hint (or a small one): never less than this. Matches the server floor (COACH_MIN_TOKENS). */
+export const MIN_REPLY_BUDGET = 2500;
+export const BUDGET_HEADROOM = 2;
 
-/** The max_tokens to send for a caller's `maxTokens` hint, or undefined for no limit. */
-export function replyBudget(requested?: number | null): number | undefined {
+/**
+ * The max_tokens to send. A cap is ALWAYS set (a runaway reply is cut off), but never tighter than MIN_REPLY_BUDGET:
+ * hint x2, at least 2,500, at most 8,000. So 450 -> 2,500, 1,500 -> 3,000, 2,000 -> 4,000, no hint -> 2,500.
+ */
+export function replyBudget(requested?: number | null): number {
   const r = Math.floor(Number(requested));
-  if (!(r > 0)) return undefined;
-  return Math.min(MAX_REPLY_BUDGET, Math.max(r * BUDGET_HEADROOM, MIN_REPLY_BUDGET));
+  const wanted = r > 0 ? r * BUDGET_HEADROOM : MIN_REPLY_BUDGET;
+  return Math.min(MAX_REPLY_BUDGET, Math.max(wanted, MIN_REPLY_BUDGET));
 }
 
 /** The reply text of a chat completion (string or array-of-parts content). */
 export function completionText(data: any): string {
   const c = data?.choices?.[0]?.message?.content;
-  if (typeof c === 'string') return c;
-  if (Array.isArray(c)) return c.map((p: any) => (typeof p === 'string' ? p : p?.text || '')).join('');
-  return '';
+  if (typeof c === 'string' && c) return c;
+  if (Array.isArray(c)) {
+    const joined = c.map((p: any) => (typeof p === 'string' ? p : p?.text || '')).join('');
+    if (joined) return joined;
+  }
+  // a model refusal (or the legacy `text` field) is an answer the model gave; hidden reasoning is deliberately NOT used
+  const alt = data?.choices?.[0]?.message?.refusal || data?.choices?.[0]?.text;
+  return typeof alt === 'string' ? alt : '';
 }
 
 /** True when the reply is empty because the token budget ran out (typically a reasoning model spent it thinking). */

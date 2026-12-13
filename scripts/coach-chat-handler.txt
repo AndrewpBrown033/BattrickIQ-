@@ -1,7 +1,11 @@
-  /* coach-chat v2 */
+  /* coach-chat v4 */
   // Coach Jarvis — OpenRouter proxy. Client sends key from Jarvis Settings.
-  // v2: says WHY OpenRouter failed (it can answer HTTP 200 with an error in the body), retries one provider hiccup,
-  // reads array-style message content, and honours the caller's systemPrompt / maxTokens.
+  // v4 = v3 (token floor, retry on finish_reason=length, bounded context) + exact cut-off detection:
+  //  - says WHY OpenRouter failed (it can answer HTTP 200 with an error in the body)
+  //  - a cap is always set (default floor 2500, hint x2, ceiling 8000); when the reply is empty BECAUSE the cap was
+  //    hit (a reasoning model spends the same limit thinking) it retries once with the ceiling
+  //  - one plain retry for a provider hiccup; definite answers (401/402/429...) are never retried
+  //  - never presents hidden reasoning text as the answer
   app.post("/api/coach-chat", async (req, res) => {
     try {
       const { message, context, model, openRouterApiKey, systemPrompt, maxTokens } = req.body || {};
@@ -17,31 +21,36 @@
         res.status(400).json({ success: false, error: "message required" });
         return;
       }
-      const chosenModel = String(model || "").trim() || "anthropic/claude-3.5-sonnet";
+      const chosenModel = String(model || "").trim() || "anthropic/claude-sonnet-4.6";
       const system =
         typeof systemPrompt === "string" && systemPrompt.trim()
           ? systemPrompt.trim()
           : "You are Coach Jarvis for Battrick cricket management. Give concrete advice on XI, effort (TIE/PAN/GFI), bowling plans, training, transfers, and money. Be concise and decisive.";
-      const userContent = context
-        ? `[CONTEXT]:\n${context}\n\n[MANAGER]:\n${message}`
+      // Safety valve only: a normal briefing (squad, fixtures, watch list, training, instructions) is ~12k characters,
+      // so this must be well above that or the middle of a real briefing gets cut. Env-tunable.
+      const MAX_CONTEXT_CHARS = Number(process.env.COACH_MAX_CONTEXT_CHARS) || 40000;
+      let ctx = typeof context === "string" ? context : "";
+      if (ctx.length > MAX_CONTEXT_CHARS) {
+        const head = Math.floor(MAX_CONTEXT_CHARS * 0.35);
+        const tail = MAX_CONTEXT_CHARS - head - 80;
+        ctx =
+          ctx.slice(0, head) +
+          "\n\n[...context truncated for length...]\n\n" +
+          ctx.slice(-tail);
+      }
+      const userContent = ctx
+        ? `[CONTEXT]:\n${ctx}\n\n[MANAGER]:\n${message}`
         : String(message);
-      // maxTokens is "about how long the answer should be", not a hard limit: a reasoning model spends the same limit on
-      // hidden thinking and can run out before it writes a word (empty reply, finish_reason "length"). Give headroom,
-      // and retry once with the maximum if that still happens. (Same numbers as src/utils/jarvisTokens.ts.)
-      const MAX_BUDGET = 8000;
-      const asked = Math.floor(Number(maxTokens));
-      const firstBudget = asked > 0 ? Math.min(MAX_BUDGET, Math.max(asked * 4, 2000)) : undefined;
       const baseUrl = String(process.env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1").replace(/\/+$/, "");
 
-      const callOnce = async (maxOut?: number) => {
-        const payload = JSON.stringify({
-          model: chosenModel,
-          ...(maxOut ? { max_tokens: maxOut } : {}),
-          messages: [
-            { role: "system", content: system },
-            { role: "user", content: userContent },
-          ],
-        });
+      // Same policy as src/utils/jarvisTokens.ts. The caller's maxTokens is "about how long the answer should be":
+      // hint x2, never below the floor, never above the ceiling; with no hint it is the floor.
+      const floor = Number(process.env.COACH_MIN_TOKENS) || 2500;
+      const ceiling = Number(process.env.COACH_MAX_TOKENS) || 8000;
+      const asked = Math.floor(Number(maxTokens));
+      const firstBudget = Math.min(ceiling, Math.max(asked > 0 ? asked * 2 : floor, floor));
+
+      const callOnce = async (tokens: number) => {
         const r = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
@@ -50,16 +59,28 @@
             "X-Title": "BattrickIQ Coach Jarvis",
             "Content-Type": "application/json",
           },
-          body: payload,
+          body: JSON.stringify({
+            model: chosenModel,
+            max_tokens: tokens,
+            messages: [
+              { role: "system", content: system },
+              { role: "user", content: userContent },
+            ],
+          }),
         });
         const data: any = await r.json().catch(() => ({}));
         return { r, data };
       };
+      // The reply text. Not the model's hidden reasoning: a half-finished thought must never be shown as advice.
       const textOf = (data: any): string => {
         const c = data?.choices?.[0]?.message?.content;
-        if (typeof c === "string") return c;
-        if (Array.isArray(c)) return c.map((p: any) => (typeof p === "string" ? p : p?.text || "")).join("");
-        return "";
+        if (typeof c === "string" && c) return c;
+        if (Array.isArray(c)) {
+          const joined = c.map((p: any) => (typeof p === "string" ? p : p?.text || "")).join("");
+          if (joined) return joined;
+        }
+        const alt = data?.choices?.[0]?.message?.refusal || data?.choices?.[0]?.text;
+        return typeof alt === "string" ? alt : "";
       };
       const errorOf = (r: Response, data: any): string => {
         const e = data?.error;
@@ -67,26 +88,27 @@
         const raw = e?.metadata?.raw;
         return raw && typeof raw === "string" ? `${base}: ${raw.slice(0, 300)}` : String(base);
       };
+      const finishReason = (d: any) => String(d?.choices?.[0]?.finish_reason || "");
       // Out of budget: an empty reply that stopped because of the length limit (usually a reasoning model thinking).
-      const cutOff = (r: Response, d: any) => r.ok && !d?.error && !textOf(d) && d?.choices?.[0]?.finish_reason === "length";
+      const cutOff = (r: Response, d: any) => r.ok && !d?.error && !textOf(d) && finishReason(d) === "length";
       // A provider hiccup: a 5xx, a 200 that carries an error, or a 200 with no text for some other reason.
       const hiccup = (r: Response, d: any) => r.status >= 500 || (r.ok && (!!d?.error || (!textOf(d) && !cutOff(r, d))));
       const emptyReason = (d: any): string => {
         const choice = d?.choices?.[0];
-        const finish = choice?.finish_reason;
         const m = choice?.message;
         const thinking =
           !!m?.reasoning ||
           (Array.isArray(m?.reasoning_details) && m.reasoning_details.length > 0) ||
           Number(d?.usage?.completion_tokens_details?.reasoning_tokens) > 0;
-        if (finish === "length") {
+        if (finishReason(d) === "length") {
           return (
             "OpenRouter returned an empty reply (finish reason: length). The model used its whole reply budget " +
             (thinking ? "thinking before it answered (it is a reasoning model)" : "before writing anything") +
             ". Pick a non-reasoning model in Jarvis Settings, such as a Claude Sonnet."
           );
         }
-        return `OpenRouter returned an empty reply${finish ? ` (finish reason: ${finish})` : ""}. Try another model in Jarvis Settings.`;
+        const why = finishReason(d) ? ` (finish reason: ${finishReason(d)})` : "";
+        return `OpenRouter returned an empty reply${why}. Try another model in Jarvis Settings, or shorten the briefing context.`;
       };
 
       let budget = firstBudget;
@@ -95,8 +117,8 @@
       let hiccupRetried = false;
       for (let attempt = 0; attempt < 3; attempt++) {
         ({ r: orRes, data: orData } = await callOnce(budget));
-        if (cutOff(orRes, orData) && (budget ?? MAX_BUDGET) < MAX_BUDGET) {
-          budget = MAX_BUDGET; // ran out of room: try once more with all the room there is
+        if (cutOff(orRes, orData) && budget < ceiling) {
+          budget = ceiling; // ran out of room: try once more with all the room there is
           continue;
         }
         if (hiccup(orRes, orData) && !hiccupRetried) {
@@ -122,6 +144,7 @@
           success: false,
           error: emptyReason(orData),
           upstreamStatus: orRes.status,
+          finishReason: finishReason(orData) || undefined,
         });
         return;
       }

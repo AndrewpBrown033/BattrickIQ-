@@ -101,26 +101,37 @@ async function test(name: string, fn: () => Promise<void>) { await fn(); n++; co
     assert.equal(calls.length, 0);
   });
   // ---- reply budget: the small maxTokens the Watch / Fixtures screens send must not starve a reasoning model ----
-  await test('replyBudget: a hint gets headroom (min 2000, x4, max 8000); none means no limit', async () => {
-    assert.equal(replyBudget(450), 2000);
-    assert.equal(replyBudget(700), 2800);
-    assert.equal(replyBudget(1500), 6000);
+  await test('replyBudget: hint x2, never below 2,500, never above 8,000; no hint = 2,500 (a cap is always set)', async () => {
+    assert.equal(replyBudget(450), 2500);
+    assert.equal(replyBudget(700), 2500);
+    assert.equal(replyBudget(1500), 3000);
+    assert.equal(replyBudget(2000), 4000);
     assert.equal(replyBudget(5000), 8000);
-    for (const v of [undefined, null, 0, -5, NaN]) assert.equal(replyBudget(v as any), undefined);
+    for (const v of [undefined, null, 0, -5, NaN]) assert.equal(replyBudget(v as any), 2500);
   });
-  await test('direct route: maxTokens 450 is sent as max_tokens 2000, not 450', async () => {
+  await test('direct route: maxTokens 450 is sent as max_tokens 2500, not 450; no hint is 2500 too', async () => {
     const calls = stubFetch([() => html(), () => json(200, { choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] })]);
     await callJarvisOpenRouter({ ...base, maxTokens: 450 });
-    assert.equal(calls[1].body.max_tokens, 2000);
+    assert.equal(calls[1].body.max_tokens, 2500);
     const none = stubFetch([() => html(), () => json(200, { choices: [{ message: { content: 'ok' } }] })]);
     await callJarvisOpenRouter({ ...base });
-    assert.equal(none[1].body.max_tokens, undefined);
+    assert.equal(none[1].body.max_tokens, 2500);
+  });
+  await test('server route: the caller\'s raw hint goes to the server (the server applies the policy, once)', async () => {
+    const calls = stubFetch([() => json(200, { success: true, reply: 'fine' })]);
+    await callJarvisOpenRouter({ ...base, maxTokens: 450 });
+    assert.equal(calls[0].body.maxTokens, 450, 'not pre-multiplied, or the server would multiply it again');
+  });
+  await test('server route: a length cut-off reported by the server is NOT retried by the browser (the server already did)', async () => {
+    const calls = stubFetch([() => json(502, { success: false, error: 'OpenRouter returned an empty reply (finish reason: length). The model used its whole reply budget thinking before it answered (it is a reasoning model).' }), () => { throw new TypeError('Failed to fetch'); }, () => json(200, { status: 'ok' })]);
+    await assert.rejects(() => callJarvisOpenRouter({ ...base, maxTokens: 450 }), /reasoning model/);
+    assert.equal(calls.filter((c) => c.url === '/api/coach-chat').length, 1, 'exactly one server request');
   });
   await test('direct route: an empty reply cut off by length is retried once with the maximum, and succeeds', async () => {
     const thinking = { choices: [{ message: { content: '', reasoning: 'let me think...' }, finish_reason: 'length' }] };
     const calls = stubFetch([() => html(), () => json(200, thinking), () => json(200, { choices: [{ message: { content: 'Bid up to £60k.' }, finish_reason: 'stop' }] })]);
     assert.equal(await callJarvisOpenRouter({ ...base, maxTokens: 450 }), 'Bid up to £60k.');
-    assert.deepEqual(calls.slice(1).map((c) => c.body.max_tokens), [2000, 8000]);
+    assert.deepEqual(calls.slice(1).map((c) => c.body.max_tokens), [2500, 8000]);
   });
   await test('direct route: still empty after the retry names a reasoning model and what to do', async () => {
     const thinking = { choices: [{ message: { content: '', reasoning: 'thinking...' }, finish_reason: 'length' }] };
